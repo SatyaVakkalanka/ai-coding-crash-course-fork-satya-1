@@ -151,12 +151,14 @@ describe("getInstructorOverview", () => {
     });
   });
 
-  it("breaks revenue, students and rating down by course, best seller first", () => {
+  it("breaks revenue, buyers, students and rating down by course, best seller first", () => {
     const second = createCourse("Second Course");
     const other = createUser("Other");
     purchase(base.user.id, base.course.id, 1000);
     purchase(base.user.id, second.id, 3000);
     purchase(other.id, second.id, 3000);
+    // A repeat purchase is still one buyer.
+    purchase(other.id, second.id, 500);
     enroll(base.user.id, base.course.id);
     enroll(base.user.id, second.id);
     enroll(other.id, second.id);
@@ -168,7 +170,8 @@ describe("getInstructorOverview", () => {
         id: second.id,
         title: "Second Course",
         status: schema.CourseStatus.Published,
-        revenue: 6000,
+        revenue: 6500,
+        buyers: 2,
         students: 2,
         rating: { average: 4.5, count: 2 },
       },
@@ -177,6 +180,7 @@ describe("getInstructorOverview", () => {
         title: "Test Course",
         status: schema.CourseStatus.Published,
         revenue: 1000,
+        buyers: 1,
         students: 1,
         rating: { average: null, count: 0 },
       },
@@ -265,7 +269,11 @@ describe("getInstructorOverview date ranges", () => {
       const overview = getInstructorOverview(base.instructor.id, range, now);
 
       expect(overview).toMatchObject({ revenue: 1000, buyers: 1, students: 1 });
-      expect(overview.courses[0]).toMatchObject({ revenue: 1000, students: 1 });
+      expect(overview.courses[0]).toMatchObject({
+        revenue: 1000,
+        buyers: 1,
+        students: 1,
+      });
     }
   );
 
@@ -318,6 +326,7 @@ describe("getInstructorOverview date ranges", () => {
     ]);
     expect(courses.find((course) => course.id === draft.id)).toMatchObject({
       revenue: 0,
+      buyers: 0,
       students: 0,
       rating: { average: 4, count: 1 },
     });

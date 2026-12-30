@@ -238,7 +238,7 @@ export default function InstructorAnalytics({
 
           <h2 className="text-xl font-semibold">Courses</h2>
           <p className="mb-4 mt-1 text-sm text-muted-foreground">
-            Revenue and students:{" "}
+            Revenue, buyers and students:{" "}
             {ANALYTICS_RANGE_TEXT[range].label.toLowerCase()}. Average rating:
             all time.
           </p>
@@ -264,6 +264,12 @@ export default function InstructorAnalytics({
                         className="px-4 py-3 text-right font-medium"
                       >
                         Revenue
+                      </th>
+                      <th
+                        scope="col"
+                        className="px-4 py-3 text-right font-medium"
+                      >
+                        Buyers
                       </th>
                       <th
                         scope="col"
@@ -297,6 +303,15 @@ export default function InstructorAnalytics({
                             </span>
                           ) : (
                             formatRevenue(course.revenue)
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-right tabular-nums">
+                          {course.buyers === 0 ? (
+                            <span className="text-muted-foreground">
+                              No buyers
+                            </span>
+                          ) : (
+                            formatCount(course.buyers)
                           )}
                         </td>
                         <td className="px-4 py-3 text-right tabular-nums">

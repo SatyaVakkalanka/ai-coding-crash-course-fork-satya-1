@@ -225,17 +225,18 @@ function getCourseRows(
   // The period is applied inside the aggregates rather than in `where`, so a
   // course with only older sales or students still has an entry and stays listed.
 
-  const revenueByCourse = new Map(
+  const salesByCourse = new Map(
     db
       .select({
         courseId: purchases.courseId,
         revenue: sql<number>`sum(case when ${isWithin(purchases.createdAt, period)} then ${purchases.amountPaid} else 0 end)`,
+        buyers: sql<number>`count(distinct case when ${isWithin(purchases.createdAt, period)} then ${purchases.userId} end)`,
       })
       .from(purchases)
       .where(inArray(purchases.courseId, courseIds))
       .groupBy(purchases.courseId)
       .all()
-      .map((row) => [row.courseId, row.revenue])
+      .map((row) => [row.courseId, row])
   );
 
   const studentsByCourse = new Map(
@@ -257,14 +258,15 @@ function getCourseRows(
     .filter(
       (course) =>
         course.status !== CourseStatus.Draft ||
-        revenueByCourse.has(course.id) ||
+        salesByCourse.has(course.id) ||
         studentsByCourse.has(course.id)
     )
     .map((course) => ({
       id: course.id,
       title: course.title,
       status: course.status,
-      revenue: revenueByCourse.get(course.id) ?? 0,
+      revenue: salesByCourse.get(course.id)?.revenue ?? 0,
+      buyers: salesByCourse.get(course.id)?.buyers ?? 0,
       students: studentsByCourse.get(course.id) ?? 0,
       rating: ratings.get(course.id) ?? { average: null, count: 0 },
     }))
