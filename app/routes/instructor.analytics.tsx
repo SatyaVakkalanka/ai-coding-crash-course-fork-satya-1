@@ -12,8 +12,15 @@ import type { Route } from "./+types/instructor.analytics";
 import { getInstructorOverview } from "~/services/analyticsService";
 import { getUserById } from "~/services/userService";
 import { getCurrentUserId } from "~/lib/session";
-import { formatPrice } from "~/lib/utils";
+import {
+  ANALYTICS_RANGES,
+  ANALYTICS_RANGE_TEXT,
+  analyticsRangeSchema,
+  type AnalyticsRange,
+} from "~/lib/analytics-range";
+import { formatRevenue } from "~/lib/utils";
 import { CourseStatus, UserRole } from "~/db/schema";
+import { RevenueChart } from "~/components/revenue-chart";
 import { StarRating } from "~/components/star-rating";
 import { Button } from "~/components/ui/button";
 import { Card, CardContent } from "~/components/ui/card";
@@ -26,7 +33,7 @@ export function meta() {
   ];
 }
 
-export async function loader({ request }: Route.LoaderArgs) {
+export async function loader({ request, url }: Route.LoaderArgs) {
   const currentUserId = await getCurrentUserId(request);
 
   if (!currentUserId) {
@@ -43,7 +50,9 @@ export async function loader({ request }: Route.LoaderArgs) {
     });
   }
 
-  return getInstructorOverview(currentUserId);
+  const range = analyticsRangeSchema.parse(url.searchParams.get("range"));
+
+  return { range, ...getInstructorOverview(currentUserId, range) };
 }
 
 export function HydrateFallback() {
@@ -56,20 +65,52 @@ export function HydrateFallback() {
           <Skeleton key={i} className="h-32 rounded-xl" />
         ))}
       </div>
+      <Skeleton className="mt-8 h-80 rounded-xl" />
       <Skeleton className="mt-8 h-64 rounded-xl" />
     </div>
+  );
+}
+
+function RangePicker({ range }: { range: AnalyticsRange }) {
+  return (
+    <nav aria-label="Date range" className="mb-6 flex flex-wrap gap-2">
+      {ANALYTICS_RANGES.map((option) => (
+        <Button
+          key={option}
+          asChild
+          size="sm"
+          variant={option === range ? "default" : "outline"}
+        >
+          <Link
+            to={`?range=${option}`}
+            preventScrollReset
+            aria-current={option === range ? "true" : undefined}
+          >
+            {ANALYTICS_RANGE_TEXT[option].label}
+          </Link>
+        </Button>
+      ))}
+    </nav>
   );
 }
 
 function StatCard({
   label,
   value,
+  change,
+  range,
+  format,
   icon,
 }: {
   label: string;
-  value: string;
+  value: number;
+  change: { previous: number; percent: number } | null;
+  range: AnalyticsRange;
+  format: (value: number) => string;
   icon: React.ReactNode;
 }) {
+  const { label: rangeLabel, period } = ANALYTICS_RANGE_TEXT[range];
+
   return (
     <Card>
       <CardContent>
@@ -77,17 +118,39 @@ function StatCard({
           <h2 className="text-sm font-medium">{label}</h2>
           {icon}
         </div>
-        <p className="mt-2 text-3xl font-bold">{value}</p>
-        <p className="mt-1 text-xs text-muted-foreground">All time</p>
+        <p className="mt-2 text-3xl font-bold">{format(value)}</p>
+        <p className="mt-1 text-xs text-muted-foreground">{rangeLabel}</p>
+        {change && (
+          <p className="mt-1 text-xs text-muted-foreground">
+            <span className="font-medium text-foreground">
+              {change.percent > 0 && "+"}
+              {change.percent}%
+            </span>{" "}
+            vs previous {period} ({format(change.previous)})
+          </p>
+        )}
       </CardContent>
     </Card>
   );
 }
 
+function formatCount(count: number) {
+  return count.toLocaleString("en-US");
+}
+
 export default function InstructorAnalytics({
   loaderData,
 }: Route.ComponentProps) {
-  const { hasCourses, revenue, buyers, students, courses } = loaderData;
+  const {
+    range,
+    hasCourses,
+    revenue,
+    buyers,
+    students,
+    changes,
+    revenueChart,
+    courses,
+  } = loaderData;
 
   return (
     <div className="mx-auto max-w-7xl p-6 lg:p-8">
@@ -122,28 +185,62 @@ export default function InstructorAnalytics({
         </div>
       ) : (
         <>
+          <RangePicker range={range} />
+
           <div className="mb-8 grid gap-6 lg:grid-cols-3">
             <StatCard
               label="Revenue"
-              // formatPrice renders 0 as "Free", which is wrong for a total.
-              value={revenue === 0 ? "$0.00" : formatPrice(revenue)}
+              value={revenue}
+              change={changes.revenue}
+              range={range}
+              format={formatRevenue}
               icon={<DollarSign className="size-4" />}
             />
             <StatCard
               label="Buyers"
-              value={buyers.toLocaleString("en-US")}
+              value={buyers}
+              change={changes.buyers}
+              range={range}
+              format={formatCount}
               icon={<ShoppingCart className="size-4" />}
             />
             <StatCard
               label="Students"
-              value={students.toLocaleString("en-US")}
+              value={students}
+              change={changes.students}
+              range={range}
+              format={formatCount}
               icon={<Users className="size-4" />}
             />
           </div>
 
+          <Card className="mb-8">
+            <CardContent>
+              <h2 className="text-xl font-semibold">Revenue over time</h2>
+              {revenue === 0 ? (
+                <div className="flex flex-col items-center justify-center py-12 text-center">
+                  <BarChart3 className="mb-4 size-10 text-muted-foreground/50" />
+                  <h3 className="font-medium">
+                    {buyers === 0 ? "No sales" : "No revenue"}{" "}
+                    {range === "all" ? "yet" : "in this period"}
+                  </h3>
+                  <p className="mt-1 text-sm text-muted-foreground">
+                    {range === "all"
+                      ? "Revenue will appear here once someone pays for a course."
+                      : "Try a longer date range."}
+                  </p>
+                </div>
+              ) : (
+                <RevenueChart {...revenueChart} />
+              )}
+            </CardContent>
+          </Card>
+
           <h2 className="text-xl font-semibold">Courses</h2>
           <p className="mb-4 mt-1 text-sm text-muted-foreground">
-            All-time figures for each course
+            Revenue and students:{" "}
+            {ANALYTICS_RANGE_TEXT[range].label.toLowerCase()}. Average rating:
+            all time.
           </p>
           {courses.length === 0 ? (
             <div className="flex flex-col items-center justify-center rounded-xl border py-12 text-center">
@@ -162,14 +259,20 @@ export default function InstructorAnalytics({
                       <th scope="col" className="px-4 py-3 font-medium">
                         Course
                       </th>
-                      <th scope="col" className="px-4 py-3 text-right font-medium">
+                      <th
+                        scope="col"
+                        className="px-4 py-3 text-right font-medium"
+                      >
                         Revenue
                       </th>
-                      <th scope="col" className="px-4 py-3 text-right font-medium">
+                      <th
+                        scope="col"
+                        className="px-4 py-3 text-right font-medium"
+                      >
                         Students
                       </th>
                       <th scope="col" className="px-4 py-3 font-medium">
-                        Average rating
+                        Average rating (all time)
                       </th>
                     </tr>
                   </thead>
@@ -190,19 +293,19 @@ export default function InstructorAnalytics({
                         <td className="px-4 py-3 text-right tabular-nums">
                           {course.revenue === 0 ? (
                             <span className="text-muted-foreground">
-                              No revenue yet
+                              No revenue
                             </span>
                           ) : (
-                            formatPrice(course.revenue)
+                            formatRevenue(course.revenue)
                           )}
                         </td>
                         <td className="px-4 py-3 text-right tabular-nums">
                           {course.students === 0 ? (
                             <span className="text-muted-foreground">
-                              No students yet
+                              No students
                             </span>
                           ) : (
-                            course.students.toLocaleString("en-US")
+                            formatCount(course.students)
                           )}
                         </td>
                         <td className="px-4 py-3">

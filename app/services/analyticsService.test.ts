@@ -41,20 +41,31 @@ function createCourse(
     .get();
 }
 
-function purchase(userId: number, courseId: number, amountPaid: number) {
+function purchase(
+  userId: number,
+  courseId: number,
+  amountPaid: number,
+  createdAt?: string
+) {
   return testDb
     .insert(schema.purchases)
-    .values({ userId, courseId, amountPaid, country: "US" })
+    .values({ userId, courseId, amountPaid, country: "US", createdAt })
     .returning()
     .get();
 }
 
-function enroll(userId: number, courseId: number) {
-  testDb.insert(schema.enrollments).values({ userId, courseId }).run();
+function enroll(userId: number, courseId: number, enrolledAt?: string) {
+  testDb
+    .insert(schema.enrollments)
+    .values({ userId, courseId, enrolledAt })
+    .run();
 }
 
 function rate(userId: number, courseId: number, rating: number) {
-  testDb.insert(schema.courseRatings).values({ userId, courseId, rating }).run();
+  testDb
+    .insert(schema.courseRatings)
+    .values({ userId, courseId, rating })
+    .run();
 }
 
 beforeEach(() => {
@@ -68,7 +79,7 @@ describe("getInstructorOverview", () => {
     purchase(base.user.id, base.course.id, 4999);
     purchase(base.user.id, second.id, 2500);
 
-    expect(getInstructorOverview(base.instructor.id).revenue).toBe(7499);
+    expect(getInstructorOverview(base.instructor.id, "all").revenue).toBe(7499);
   });
 
   it("ignores another instructor's sales, even to the same buyer", () => {
@@ -79,7 +90,7 @@ describe("getInstructorOverview", () => {
     purchase(base.user.id, base.course.id, 4999);
     purchase(base.user.id, rivalCourse.id, 9900);
 
-    expect(getInstructorOverview(base.instructor.id).revenue).toBe(4999);
+    expect(getInstructorOverview(base.instructor.id, "all").revenue).toBe(4999);
   });
 
   it("counts a repeat buyer once", () => {
@@ -89,7 +100,7 @@ describe("getInstructorOverview", () => {
     purchase(base.user.id, second.id, 2500);
     purchase(other.id, base.course.id, 4999);
 
-    expect(getInstructorOverview(base.instructor.id).buyers).toBe(2);
+    expect(getInstructorOverview(base.instructor.id, "all").buyers).toBe(2);
   });
 
   it("counts someone enrolled in several courses as one student", () => {
@@ -99,7 +110,7 @@ describe("getInstructorOverview", () => {
     enroll(base.user.id, second.id);
     enroll(other.id, second.id);
 
-    expect(getInstructorOverview(base.instructor.id).students).toBe(2);
+    expect(getInstructorOverview(base.instructor.id, "all").students).toBe(2);
   });
 
   it("counts a team purchase in full, from a buyer who is not a student", () => {
@@ -121,7 +132,7 @@ describe("getInstructorOverview", () => {
     }
     enroll(seatHolder.id, base.course.id);
 
-    expect(getInstructorOverview(base.instructor.id)).toMatchObject({
+    expect(getInstructorOverview(base.instructor.id, "all")).toMatchObject({
       revenue: 24995,
       buyers: 1,
       students: 1,
@@ -132,7 +143,7 @@ describe("getInstructorOverview", () => {
     // Unenrolling deletes the enrolment and leaves the purchase.
     purchase(base.user.id, base.course.id, 4999);
 
-    expect(getInstructorOverview(base.instructor.id)).toMatchObject({
+    expect(getInstructorOverview(base.instructor.id, "all")).toMatchObject({
       revenue: 4999,
       buyers: 1,
       students: 0,
@@ -151,7 +162,7 @@ describe("getInstructorOverview", () => {
     rate(base.user.id, second.id, 5);
     rate(other.id, second.id, 4);
 
-    expect(getInstructorOverview(base.instructor.id).courses).toEqual([
+    expect(getInstructorOverview(base.instructor.id, "all").courses).toEqual([
       {
         id: second.id,
         title: "Second Course",
@@ -180,7 +191,7 @@ describe("getInstructorOverview", () => {
     purchase(base.user.id, sold.id, 0);
     enroll(base.user.id, joined.id);
 
-    const titles = getInstructorOverview(base.instructor.id).courses.map(
+    const titles = getInstructorOverview(base.instructor.id, "all").courses.map(
       (course) => course.title
     );
 
@@ -200,7 +211,7 @@ describe("getInstructorOverview", () => {
     enroll(base.user.id, rivalCourse.id);
     rate(base.user.id, rivalCourse.id, 1);
 
-    const overview = getInstructorOverview(base.instructor.id);
+    const overview = getInstructorOverview(base.instructor.id, "all");
 
     expect(overview.students).toBe(0);
     expect(overview.courses.map((course) => course.title)).toEqual([
@@ -211,11 +222,13 @@ describe("getInstructorOverview", () => {
 
   it("tells an instructor with no courses apart from one with only empty drafts", () => {
     const newcomer = createUser("Newcomer", schema.UserRole.Instructor);
-    expect(getInstructorOverview(newcomer.id)).toEqual({
+    expect(getInstructorOverview(newcomer.id, "all")).toEqual({
       hasCourses: false,
       revenue: 0,
       buyers: 0,
       students: 0,
+      changes: { revenue: null, buyers: null, students: null },
+      revenueChart: { unit: "month", bars: [] },
       courses: [],
     });
 
@@ -223,9 +236,218 @@ describe("getInstructorOverview", () => {
       instructorId: newcomer.id,
       status: schema.CourseStatus.Draft,
     });
-    expect(getInstructorOverview(newcomer.id)).toMatchObject({
+    expect(getInstructorOverview(newcomer.id, "all")).toMatchObject({
       hasCourses: true,
       courses: [],
     });
+  });
+});
+
+describe("getInstructorOverview date ranges", () => {
+  // A Wednesday.
+  const now = new Date("2026-12-30T15:00:00.000Z");
+
+  it.each([
+    // Each range includes today, so 30 days reaches back 29 days before it.
+    ["30d", "2026-12-01T00:00:00.000Z", "2026-11-30T23:59:59.999Z"],
+    ["90d", "2026-10-02T00:00:00.000Z", "2026-10-01T23:59:59.999Z"],
+    ["12m", "2025-12-31T00:00:00.000Z", "2025-12-30T23:59:59.999Z"],
+  ] as const)(
+    "starts %s at midnight UTC on its first day",
+    (range, firstInside, lastOutside) => {
+      const outsider = createUser("Outsider");
+      purchase(base.user.id, base.course.id, 1000, firstInside);
+      enroll(base.user.id, base.course.id, firstInside);
+      purchase(outsider.id, base.course.id, 7000, lastOutside);
+      enroll(outsider.id, base.course.id, lastOutside);
+
+      const overview = getInstructorOverview(base.instructor.id, range, now);
+
+      expect(overview).toMatchObject({ revenue: 1000, buyers: 1, students: 1 });
+      expect(overview.courses[0]).toMatchObject({ revenue: 1000, students: 1 });
+    }
+  );
+
+  it("includes the whole of today in UTC and nothing after it", () => {
+    purchase(base.user.id, base.course.id, 1000, "2026-12-30T23:59:59.999Z");
+    purchase(base.user.id, base.course.id, 7000, "2026-12-31T00:00:00.000Z");
+
+    // Already the 31st east of Greenwich; the range still ends on the UTC day.
+    const lateEvening = new Date("2026-12-31T01:30:00.000+02:00");
+
+    expect(
+      getInstructorOverview(base.instructor.id, "30d", lateEvening).revenue
+    ).toBe(1000);
+  });
+
+  it("counts everything up to today for all time", () => {
+    purchase(base.user.id, base.course.id, 1000, "2019-03-04T00:00:00.000Z");
+    purchase(base.user.id, base.course.id, 2000, "2026-12-30T09:00:00.000Z");
+
+    expect(getInstructorOverview(base.instructor.id, "all", now).revenue).toBe(
+      3000
+    );
+  });
+
+  it("lists the same courses whatever the range, with all-time ratings", () => {
+    const draft = createCourse("Old Draft", {
+      status: schema.CourseStatus.Draft,
+    });
+    const joined = createCourse("Joined Draft", {
+      status: schema.CourseStatus.Draft,
+    });
+    purchase(base.user.id, draft.id, 5000, "2020-01-01T00:00:00.000Z");
+    enroll(base.user.id, joined.id, "2020-01-01T00:00:00.000Z");
+    testDb
+      .insert(schema.courseRatings)
+      .values({
+        userId: base.user.id,
+        courseId: draft.id,
+        rating: 4,
+        createdAt: "2020-01-02T00:00:00.000Z",
+      })
+      .run();
+
+    const { courses } = getInstructorOverview(base.instructor.id, "30d", now);
+
+    expect(courses.map((course) => course.title).sort()).toEqual([
+      "Joined Draft",
+      "Old Draft",
+      "Test Course",
+    ]);
+    expect(courses.find((course) => course.id === draft.id)).toMatchObject({
+      revenue: 0,
+      students: 0,
+      rating: { average: 4, count: 1 },
+    });
+  });
+
+  it("compares with the equally long period immediately before", () => {
+    const other = createUser("Other");
+    const third = createUser("Third");
+    // Previous period: 1 to 30 November.
+    purchase(other.id, base.course.id, 9999, "2026-10-31T23:59:59.999Z");
+    purchase(base.user.id, base.course.id, 1000, "2026-11-01T00:00:00.000Z");
+    purchase(other.id, base.course.id, 3000, "2026-11-30T23:59:59.999Z");
+    enroll(base.user.id, base.course.id, "2026-11-15T00:00:00.000Z");
+    // Current period: 1 to 30 December.
+    purchase(third.id, base.course.id, 5000, "2026-12-01T00:00:00.000Z");
+    enroll(other.id, base.course.id, "2026-12-02T00:00:00.000Z");
+    enroll(third.id, base.course.id, "2026-12-03T00:00:00.000Z");
+
+    expect(
+      getInstructorOverview(base.instructor.id, "30d", now).changes
+    ).toEqual({
+      revenue: { previous: 4000, percent: 25 },
+      buyers: { previous: 2, percent: -50 },
+      students: { previous: 1, percent: 100 },
+    });
+  });
+
+  it("hides the change only for the figures whose previous value was zero", () => {
+    purchase(base.user.id, base.course.id, 0, "2026-11-10T00:00:00.000Z");
+    purchase(base.user.id, base.course.id, 5000, "2026-12-10T00:00:00.000Z");
+    enroll(base.user.id, base.course.id, "2026-12-10T00:00:00.000Z");
+
+    expect(
+      getInstructorOverview(base.instructor.id, "30d", now).changes
+    ).toEqual({
+      revenue: null,
+      buyers: { previous: 1, percent: 0 },
+      students: null,
+    });
+  });
+
+  it("hides every change for all time", () => {
+    purchase(base.user.id, base.course.id, 5000, "2020-01-01T00:00:00.000Z");
+    enroll(base.user.id, base.course.id, "2020-01-01T00:00:00.000Z");
+
+    expect(
+      getInstructorOverview(base.instructor.id, "all", now).changes
+    ).toEqual({ revenue: null, buyers: null, students: null });
+  });
+});
+
+describe("getInstructorOverview revenue chart", () => {
+  // A Wednesday.
+  const now = new Date("2026-12-30T15:00:00.000Z");
+
+  function getChart(range: "30d" | "90d" | "12m" | "all") {
+    return getInstructorOverview(base.instructor.id, range, now).revenueChart;
+  }
+
+  it("has a bar for each of the last 30 days, with zero for days without sales", () => {
+    purchase(base.user.id, base.course.id, 1000, "2026-12-01T00:00:00.000Z");
+    purchase(base.user.id, base.course.id, 2000, "2026-12-30T00:00:00.000Z");
+    purchase(base.user.id, base.course.id, 500, "2026-12-30T23:59:59.999Z");
+
+    const chart = getChart("30d");
+
+    expect(chart.unit).toBe("day");
+    expect(chart.bars).toHaveLength(30);
+    expect(chart.bars[0]).toEqual({ start: "2026-12-01", revenue: 1000 });
+    expect(chart.bars[1]).toEqual({ start: "2026-12-02", revenue: 0 });
+    expect(chart.bars[28]).toEqual({ start: "2026-12-29", revenue: 0 });
+    expect(chart.bars[29]).toEqual({ start: "2026-12-30", revenue: 2500 });
+  });
+
+  it("has weekly bars starting on Mondays for 90 days", () => {
+    // The range starts on Friday 2 October, part-way through its first week.
+    purchase(base.user.id, base.course.id, 9999, "2026-10-01T12:00:00.000Z");
+    purchase(base.user.id, base.course.id, 1000, "2026-10-02T12:00:00.000Z");
+    purchase(base.user.id, base.course.id, 2000, "2026-10-04T23:59:59.999Z");
+    purchase(base.user.id, base.course.id, 4000, "2026-10-05T00:00:00.000Z");
+
+    const chart = getChart("90d");
+
+    expect(chart.unit).toBe("week");
+    expect(chart.bars).toHaveLength(14);
+    expect(chart.bars.slice(0, 3)).toEqual([
+      { start: "2026-09-28", revenue: 3000 },
+      { start: "2026-10-05", revenue: 4000 },
+      { start: "2026-10-12", revenue: 0 },
+    ]);
+    expect(chart.bars[13]).toEqual({ start: "2026-12-28", revenue: 0 });
+  });
+
+  it("has monthly bars for 12 months", () => {
+    purchase(base.user.id, base.course.id, 1000, "2026-01-31T23:59:59.999Z");
+    purchase(base.user.id, base.course.id, 2000, "2026-02-01T00:00:00.000Z");
+    purchase(base.user.id, base.course.id, 4000, "2026-02-28T12:00:00.000Z");
+
+    const chart = getChart("12m");
+
+    expect(chart.unit).toBe("month");
+    // The range starts on 31 December 2025, so that month has a bar too.
+    expect(chart.bars).toHaveLength(13);
+    expect(chart.bars.slice(0, 4)).toEqual([
+      { start: "2025-12-01", revenue: 0 },
+      { start: "2026-01-01", revenue: 1000 },
+      { start: "2026-02-01", revenue: 6000 },
+      { start: "2026-03-01", revenue: 0 },
+    ]);
+    expect(chart.bars[12]).toEqual({ start: "2026-12-01", revenue: 0 });
+  });
+
+  it("has monthly bars from the instructor's first purchase for all time", () => {
+    const rival = createUser("Rival", schema.UserRole.Instructor);
+    const rivalCourse = createCourse("Rival Course", {
+      instructorId: rival.id,
+    });
+    purchase(base.user.id, rivalCourse.id, 9900, "2020-01-01T00:00:00.000Z");
+    purchase(base.user.id, base.course.id, 1000, "2026-10-31T12:00:00.000Z");
+
+    expect(getChart("all")).toEqual({
+      unit: "month",
+      bars: [
+        { start: "2026-10-01", revenue: 1000 },
+        { start: "2026-11-01", revenue: 0 },
+        { start: "2026-12-01", revenue: 0 },
+      ],
+    });
+  });
+
+  it("has no bars for all time before the first purchase", () => {
+    expect(getChart("all").bars).toEqual([]);
   });
 });
