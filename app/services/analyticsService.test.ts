@@ -55,6 +55,27 @@ function purchase(
     .get();
 }
 
+/** Makes a purchase a team purchase, with the first seat optionally redeemed. */
+function addSeats(
+  teamPurchase: ReturnType<typeof purchase>,
+  count: number,
+  redeemedByUserId: number | null = null
+) {
+  const team = testDb.insert(schema.teams).values({}).returning().get();
+  for (let seat = 1; seat <= count; seat++) {
+    testDb
+      .insert(schema.coupons)
+      .values({
+        teamId: team.id,
+        courseId: teamPurchase.courseId,
+        code: `PURCHASE-${teamPurchase.id}-SEAT-${seat}`,
+        purchaseId: teamPurchase.id,
+        redeemedByUserId: seat === 1 ? redeemedByUserId : null,
+      })
+      .run();
+  }
+}
+
 function enroll(userId: number, courseId: number, enrolledAt?: string) {
   testDb
     .insert(schema.enrollments)
@@ -117,20 +138,8 @@ describe("getInstructorOverview", () => {
   it("counts a team purchase in full, from a buyer who is not a student", () => {
     const seatHolder = createUser("Holder");
     const boss = createUser("Boss");
-    const team = testDb.insert(schema.teams).values({}).returning().get();
     const teamPurchase = purchase(boss.id, base.course.id, 5 * 4999);
-    for (const n of [1, 2, 3, 4, 5]) {
-      testDb
-        .insert(schema.coupons)
-        .values({
-          teamId: team.id,
-          courseId: base.course.id,
-          code: `SEAT-${n}`,
-          purchaseId: teamPurchase.id,
-          redeemedByUserId: n === 1 ? seatHolder.id : null,
-        })
-        .run();
-    }
+    addSeats(teamPurchase, 5, seatHolder.id);
     enroll(seatHolder.id, base.course.id);
 
     expect(getInstructorOverview(base.instructor.id, "all")).toMatchObject({
@@ -234,6 +243,7 @@ describe("getInstructorOverview", () => {
       students: 0,
       changes: { revenue: null, buyers: null, students: null },
       revenueChart: { unit: "month", bars: [] },
+      topBuyers: [],
       courses: [],
     });
 
@@ -472,5 +482,139 @@ describe("getInstructorOverview revenue chart", () => {
 
   it("has no bars for all time before the first purchase", () => {
     expect(getChart("all").bars).toEqual([]);
+  });
+});
+
+describe("getInstructorOverview top buyers", () => {
+  const now = new Date("2026-12-30T15:00:00.000Z");
+
+  function getTopBuyers(range: AnalyticsRange = "all") {
+    return getInstructorOverview(base.instructor.id, range, now).topBuyers;
+  }
+
+  it("ranks buyers by their total spend, whether or not they are enrolled", () => {
+    const second = createCourse("Second Course");
+    const amy = createUser("Amy");
+    const ben = createUser("Ben");
+    purchase(amy.id, base.course.id, 5000, "2026-12-01T12:00:00.000Z");
+    purchase(ben.id, base.course.id, 3000, "2026-12-02T12:00:00.000Z");
+    purchase(ben.id, second.id, 4000, "2026-12-03T12:00:00.000Z");
+    enroll(amy.id, base.course.id);
+
+    expect(getTopBuyers()).toEqual([
+      {
+        id: ben.id,
+        name: "Ben",
+        email: "ben@example.com",
+        spent: 7000,
+        purchases: 2,
+        seats: 2,
+      },
+      {
+        id: amy.id,
+        name: "Amy",
+        email: "amy@example.com",
+        spent: 5000,
+        purchases: 1,
+        seats: 1,
+      },
+    ]);
+  });
+
+  it("counts one seat per individual purchase and every coupon of a team purchase", () => {
+    const boss = createUser("Boss");
+    const holder = createUser("Holder");
+    purchase(boss.id, base.course.id, 1000, "2026-12-01T12:00:00.000Z");
+    addSeats(
+      purchase(boss.id, base.course.id, 5000, "2026-12-02T12:00:00.000Z"),
+      5,
+      holder.id
+    );
+    addSeats(
+      purchase(boss.id, base.course.id, 3000, "2026-12-03T12:00:00.000Z"),
+      3
+    );
+
+    expect(getTopBuyers()).toMatchObject([
+      { name: "Boss", spent: 9000, purchases: 3, seats: 9 },
+    ]);
+  });
+
+  it("leaves out buyers who spent nothing", () => {
+    const freebie = createUser("Freebie");
+    purchase(freebie.id, base.course.id, 0, "2026-12-01T12:00:00.000Z");
+
+    expect(getTopBuyers()).toEqual([]);
+  });
+
+  it("puts the more recent purchase first when buyers spent the same", () => {
+    const amy = createUser("Amy");
+    const ben = createUser("Ben");
+    const cat = createUser("Cat");
+    purchase(amy.id, base.course.id, 5000, "2026-12-02T12:00:00.000Z");
+    purchase(ben.id, base.course.id, 5000, "2026-12-03T12:00:00.000Z");
+    purchase(cat.id, base.course.id, 2500, "2026-12-01T12:00:00.000Z");
+    purchase(cat.id, base.course.id, 2500, "2026-12-04T12:00:00.000Z");
+
+    expect(getTopBuyers().map((buyer) => buyer.name)).toEqual([
+      "Cat",
+      "Ben",
+      "Amy",
+    ]);
+  });
+
+  it("lists no more than 10 buyers", () => {
+    for (let n = 1; n <= 11; n++) {
+      const buyer = createUser(`Buyer${n}`);
+      purchase(buyer.id, base.course.id, n * 100, "2026-12-01T12:00:00.000Z");
+    }
+
+    const topBuyers = getTopBuyers();
+
+    expect(topBuyers).toHaveLength(10);
+    expect(topBuyers[0].name).toBe("Buyer11");
+    expect(topBuyers[9].name).toBe("Buyer2");
+  });
+
+  it("counts only what was bought in the range", () => {
+    const amy = createUser("Amy");
+    const ben = createUser("Ben");
+    const old = createUser("Old");
+    purchase(amy.id, base.course.id, 9000, "2026-11-30T23:59:59.999Z");
+    purchase(amy.id, base.course.id, 1000, "2026-12-01T00:00:00.000Z");
+    purchase(ben.id, base.course.id, 2000, "2026-12-30T23:59:59.999Z");
+    purchase(old.id, base.course.id, 8000, "2026-11-01T12:00:00.000Z");
+
+    expect(getTopBuyers("30d")).toMatchObject([
+      { name: "Ben", spent: 2000, purchases: 1, seats: 1 },
+      { name: "Amy", spent: 1000, purchases: 1, seats: 1 },
+    ]);
+    expect(getTopBuyers("all")).toMatchObject([
+      { name: "Amy", spent: 10000, purchases: 2, seats: 2 },
+      { name: "Old", spent: 8000 },
+      { name: "Ben", spent: 2000 },
+    ]);
+  });
+
+  it("ignores what a buyer spent with other instructors", () => {
+    const rival = createUser("Rival", schema.UserRole.Instructor);
+    const rivalCourse = createCourse("Rival Course", {
+      instructorId: rival.id,
+    });
+    const amy = createUser("Amy");
+    const ben = createUser("Ben");
+    const outsider = createUser("Outsider");
+    purchase(amy.id, base.course.id, 1000, "2026-12-01T12:00:00.000Z");
+    addSeats(
+      purchase(amy.id, rivalCourse.id, 9900, "2026-12-01T12:00:00.000Z"),
+      4
+    );
+    purchase(ben.id, base.course.id, 2000, "2026-12-01T12:00:00.000Z");
+    purchase(outsider.id, rivalCourse.id, 9900, "2026-12-01T12:00:00.000Z");
+
+    expect(getTopBuyers()).toMatchObject([
+      { name: "Ben", spent: 2000, purchases: 1, seats: 1 },
+      { name: "Amy", spent: 1000, purchases: 1, seats: 1 },
+    ]);
   });
 });

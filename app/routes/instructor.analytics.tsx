@@ -18,7 +18,7 @@ import {
   analyticsRangeSchema,
   type AnalyticsRange,
 } from "~/lib/analytics-range";
-import { formatRevenue } from "~/lib/utils";
+import { cn, formatRevenue } from "~/lib/utils";
 import { CourseStatus, UserRole } from "~/db/schema";
 import { RevenueChart } from "~/components/revenue-chart";
 import { StarRating } from "~/components/star-rating";
@@ -138,6 +138,14 @@ function formatCount(count: number) {
   return count.toLocaleString("en-US");
 }
 
+function NumberHeader({ children }: { children: React.ReactNode }) {
+  return (
+    <th scope="col" className="px-4 py-3 text-right font-medium">
+      {children}
+    </th>
+  );
+}
+
 function NumberCell({
   value,
   format,
@@ -158,6 +166,108 @@ function NumberCell({
   );
 }
 
+function EmptyState({
+  title,
+  className,
+  children,
+}: {
+  title: string;
+  className?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div
+      className={cn(
+        "flex flex-col items-center justify-center py-12 text-center",
+        className
+      )}
+    >
+      <BarChart3 className="mb-4 size-10 text-muted-foreground/50" />
+      <h3 className="font-medium">{title}</h3>
+      <p className="mt-1 text-sm text-muted-foreground">{children}</p>
+    </div>
+  );
+}
+
+function TopBuyers({
+  buyers,
+  range,
+}: {
+  buyers: Route.ComponentProps["loaderData"]["topBuyers"];
+  range: AnalyticsRange;
+}) {
+  return (
+    <section className="mt-8">
+      <h2 className="text-xl font-semibold">Top buyers</h2>
+      <p className="mb-4 mt-1 text-sm text-muted-foreground">
+        Who spent the most on your courses:{" "}
+        {ANALYTICS_RANGE_TEXT[range].label.toLowerCase()}.
+        {buyers.length > 0 && " Email them to offer further support."}
+      </p>
+      {buyers.length === 0 ? (
+        <EmptyState
+          title={`No paid purchases ${range === "all" ? "yet" : "in this period"}`}
+          className="rounded-xl border"
+        >
+          {range === "all"
+            ? "Your biggest buyers will appear here once someone pays for a course."
+            : "Try a longer date range."}
+        </EmptyState>
+      ) : (
+        <Card className="py-0">
+          <CardContent className="overflow-x-auto px-0">
+            <table className="w-full whitespace-nowrap text-sm">
+              <thead>
+                <tr className="border-b text-left text-muted-foreground">
+                  <NumberHeader>Rank</NumberHeader>
+                  <th scope="col" className="px-4 py-3 font-medium">
+                    Buyer
+                  </th>
+                  <th scope="col" className="px-4 py-3 font-medium">
+                    Email
+                  </th>
+                  <NumberHeader>Total spent</NumberHeader>
+                  <NumberHeader>Purchases</NumberHeader>
+                  <NumberHeader>Seats</NumberHeader>
+                </tr>
+              </thead>
+              <tbody>
+                {buyers.map((buyer, index) => (
+                  <tr key={buyer.id} className="border-b last:border-0">
+                    <td className="w-0 px-4 py-3 text-right tabular-nums text-muted-foreground">
+                      {index + 1}
+                    </td>
+                    <th scope="row" className="px-4 py-3 text-left font-medium">
+                      {buyer.name}
+                    </th>
+                    <td className="px-4 py-3">
+                      <a
+                        href={`mailto:${buyer.email}`}
+                        className="text-primary underline underline-offset-4"
+                      >
+                        {buyer.email}
+                      </a>
+                    </td>
+                    <td className="px-4 py-3 text-right tabular-nums">
+                      {formatRevenue(buyer.spent)}
+                    </td>
+                    <td className="px-4 py-3 text-right tabular-nums">
+                      {formatCount(buyer.purchases)}
+                    </td>
+                    <td className="px-4 py-3 text-right tabular-nums">
+                      {formatCount(buyer.seats)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </CardContent>
+        </Card>
+      )}
+    </section>
+  );
+}
+
 export default function InstructorAnalytics({
   loaderData,
 }: Route.ComponentProps) {
@@ -169,6 +279,7 @@ export default function InstructorAnalytics({
     students,
     changes,
     revenueChart,
+    topBuyers,
     courses,
   } = loaderData;
 
@@ -238,18 +349,13 @@ export default function InstructorAnalytics({
             <CardContent>
               <h2 className="text-xl font-semibold">Revenue over time</h2>
               {revenue === 0 ? (
-                <div className="flex flex-col items-center justify-center py-12 text-center">
-                  <BarChart3 className="mb-4 size-10 text-muted-foreground/50" />
-                  <h3 className="font-medium">
-                    {buyers === 0 ? "No sales" : "No revenue"}{" "}
-                    {range === "all" ? "yet" : "in this period"}
-                  </h3>
-                  <p className="mt-1 text-sm text-muted-foreground">
-                    {range === "all"
-                      ? "Revenue will appear here once someone pays for a course."
-                      : "Try a longer date range."}
-                  </p>
-                </div>
+                <EmptyState
+                  title={`${buyers === 0 ? "No sales" : "No revenue"} ${range === "all" ? "yet" : "in this period"}`}
+                >
+                  {range === "all"
+                    ? "Revenue will appear here once someone pays for a course."
+                    : "Try a longer date range."}
+                </EmptyState>
               ) : (
                 <RevenueChart {...revenueChart} />
               )}
@@ -263,13 +369,12 @@ export default function InstructorAnalytics({
             all time.
           </p>
           {courses.length === 0 ? (
-            <div className="flex flex-col items-center justify-center rounded-xl border py-12 text-center">
-              <BarChart3 className="mb-4 size-10 text-muted-foreground/50" />
-              <h3 className="font-medium">Nothing to report yet</h3>
-              <p className="mt-1 text-sm text-muted-foreground">
-                Your drafts will appear here once they're published.
-              </p>
-            </div>
+            <EmptyState
+              title="Nothing to report yet"
+              className="rounded-xl border"
+            >
+              Your drafts will appear here once they're published.
+            </EmptyState>
           ) : (
             <Card className="py-0">
               <CardContent className="overflow-x-auto px-0">
@@ -279,24 +384,9 @@ export default function InstructorAnalytics({
                       <th scope="col" className="px-4 py-3 font-medium">
                         Course
                       </th>
-                      <th
-                        scope="col"
-                        className="px-4 py-3 text-right font-medium"
-                      >
-                        Revenue
-                      </th>
-                      <th
-                        scope="col"
-                        className="px-4 py-3 text-right font-medium"
-                      >
-                        Buyers
-                      </th>
-                      <th
-                        scope="col"
-                        className="px-4 py-3 text-right font-medium"
-                      >
-                        Students
-                      </th>
+                      <NumberHeader>Revenue</NumberHeader>
+                      <NumberHeader>Buyers</NumberHeader>
+                      <NumberHeader>Students</NumberHeader>
                       <th scope="col" className="px-4 py-3 font-medium">
                         Average rating (all time)
                       </th>
@@ -344,6 +434,8 @@ export default function InstructorAnalytics({
               </CardContent>
             </Card>
           )}
+
+          <TopBuyers buyers={topBuyers} range={range} />
         </>
       )}
     </div>

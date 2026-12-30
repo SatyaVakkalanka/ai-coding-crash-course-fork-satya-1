@@ -1,6 +1,24 @@
-import { and, eq, gte, inArray, lt, sql, type Column } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  gt,
+  gte,
+  inArray,
+  lt,
+  max,
+  sql,
+  type Column,
+} from "drizzle-orm";
 import { db } from "~/db";
-import { courses, CourseStatus, enrollments, purchases } from "~/db/schema";
+import {
+  coupons,
+  courses,
+  CourseStatus,
+  enrollments,
+  purchases,
+  users,
+} from "~/db/schema";
 import type { AnalyticsRange } from "~/lib/analytics-range";
 import { getCoursesByInstructor } from "./courseService";
 import { getCourseRatingSummaries } from "./courseRatingService";
@@ -81,6 +99,7 @@ export function getInstructorOverview(
       students: getChange(totals.students, previous?.students),
     },
     revenueChart: getRevenueChart(instructorId, range, period),
+    topBuyers: getTopBuyers(instructorId, period),
     courses: getCourseRows(instructorCourses, period),
   };
 }
@@ -214,6 +233,44 @@ function getNextUnitStart(start: Date, unit: ChartUnit) {
     next.setUTCDate(next.getUTCDate() + (unit === "week" ? 7 : 1));
   }
   return next;
+}
+
+const TOP_BUYERS_LIMIT = 10;
+
+/** The people who spent the most on the instructor's courses, enrolled or not. */
+function getTopBuyers(instructorId: number, period: Period) {
+  const spent = sql<number>`sum(${purchases.amountPaid})`;
+
+  // Counted per purchase before joining: joining the coupons themselves would
+  // repeat a team purchase's amount once per seat.
+  const teamSeats = db
+    .select({
+      purchaseId: coupons.purchaseId,
+      seats: sql<number>`count(*)`.as("seats"),
+    })
+    .from(coupons)
+    .groupBy(coupons.purchaseId)
+    .as("team_seats");
+
+  return db
+    .select({
+      id: users.id,
+      name: users.name,
+      email: users.email,
+      spent,
+      purchases: sql<number>`count(*)`,
+      seats: sql<number>`sum(coalesce(${teamSeats.seats}, 1))`,
+    })
+    .from(purchases)
+    .innerJoin(courses, eq(purchases.courseId, courses.id))
+    .innerJoin(users, eq(purchases.userId, users.id))
+    .leftJoin(teamSeats, eq(teamSeats.purchaseId, purchases.id))
+    .where(isSaleWithin(instructorId, period))
+    .groupBy(users.id)
+    .having(gt(spent, 0))
+    .orderBy(desc(spent), desc(max(purchases.createdAt)))
+    .limit(TOP_BUYERS_LIMIT)
+    .all();
 }
 
 function getCourseRows(
