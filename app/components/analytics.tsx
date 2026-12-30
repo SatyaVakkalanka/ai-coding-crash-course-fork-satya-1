@@ -7,7 +7,7 @@ import {
   ShoppingCart,
   Users,
 } from "lucide-react";
-import type { Completion } from "~/services/analyticsService";
+import type { Completion, QuizPassRate } from "~/services/analyticsService";
 import {
   ANALYTICS_RANGES,
   ANALYTICS_RANGE_TEXT,
@@ -21,6 +21,38 @@ import { Card, CardContent } from "~/components/ui/card";
 
 export function formatCount(count: number) {
   return count.toLocaleString("en-US");
+}
+
+export function NumberHeader({ children }: { children: React.ReactNode }) {
+  return (
+    <th
+      scope="col"
+      className="whitespace-nowrap px-4 py-3 text-right font-medium"
+    >
+      {children}
+    </th>
+  );
+}
+
+export function NumberCell({
+  value,
+  format,
+  empty,
+}: {
+  value: number;
+  format: (value: number) => string;
+  /** Shown instead of zero, where zero is possible. */
+  empty?: string;
+}) {
+  return (
+    <td className="px-4 py-3 text-right tabular-nums">
+      {value === 0 && empty ? (
+        <span className="text-muted-foreground">{empty}</span>
+      ) : (
+        format(value)
+      )}
+    </td>
+  );
 }
 
 export function RangePicker({ range }: { range: AnalyticsRange }) {
@@ -173,6 +205,25 @@ export function HeadlineStats({
 }
 
 /** Such as "25% (1 of 4)", or a dash when there is nobody to measure. */
+function Rate({
+  rate,
+  countClassName,
+}: {
+  rate: { percent: number; count: number; total: number } | null;
+  countClassName?: string;
+}) {
+  if (!rate) return <span className="text-muted-foreground">—</span>;
+
+  return (
+    <>
+      {rate.percent}%{" "}
+      <span className={countClassName}>
+        ({formatCount(rate.count)} of {formatCount(rate.total)})
+      </span>
+    </>
+  );
+}
+
 export function CompletionRate({
   completion,
   countClassName,
@@ -180,16 +231,31 @@ export function CompletionRate({
   completion: Completion | null;
   countClassName?: string;
 }) {
-  if (!completion) return <span className="text-muted-foreground">—</span>;
-
   return (
-    <>
-      {completion.percent}%{" "}
-      <span className={countClassName}>
-        ({formatCount(completion.completed)} of{" "}
-        {formatCount(completion.enrolled)})
-      </span>
-    </>
+    <Rate
+      rate={
+        completion && {
+          percent: completion.percent,
+          count: completion.completed,
+          total: completion.enrolled,
+        }
+      }
+      countClassName={countClassName}
+    />
+  );
+}
+
+export function PassRate({ passRate }: { passRate: QuizPassRate | null }) {
+  return (
+    <Rate
+      rate={
+        passRate && {
+          percent: passRate.percent,
+          count: passRate.passed,
+          total: passRate.attempted,
+        }
+      }
+    />
   );
 }
 

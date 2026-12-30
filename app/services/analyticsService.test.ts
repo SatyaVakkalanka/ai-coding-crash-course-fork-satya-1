@@ -106,12 +106,13 @@ function addLessons(courseId: number, count: number, position = 1) {
 function progress(
   userId: number,
   lessons: { id: number }[],
-  status = schema.LessonProgressStatus.Completed
+  status = schema.LessonProgressStatus.Completed,
+  completedAt?: string
 ) {
   for (const lesson of lessons) {
     testDb
       .insert(schema.lessonProgress)
-      .values({ userId, lessonId: lesson.id, status })
+      .values({ userId, lessonId: lesson.id, status, completedAt })
       .run();
   }
 }
@@ -120,6 +121,39 @@ function rate(userId: number, courseId: number, rating: number) {
   testDb
     .insert(schema.courseRatings)
     .values({ userId, courseId, rating })
+    .run();
+}
+
+function addQuiz(lessonId: number, title = "Quiz") {
+  return testDb
+    .insert(schema.quizzes)
+    .values({ lessonId, title, passingScore: 0.7 })
+    .returning()
+    .get();
+}
+
+function attempt(
+  userId: number,
+  quizId: number,
+  passed: boolean,
+  attemptedAt?: string
+) {
+  testDb
+    .insert(schema.quizAttempts)
+    .values({ userId, quizId, passed, score: passed ? 1 : 0, attemptedAt })
+    .run();
+}
+
+function watch(userId: number, lessonId: number, createdAt: string) {
+  testDb
+    .insert(schema.videoWatchEvents)
+    .values({
+      userId,
+      lessonId,
+      eventType: "play",
+      positionSeconds: 0,
+      createdAt,
+    })
     .run();
 }
 
@@ -216,6 +250,7 @@ describe("getInstructorOverview", () => {
         buyers: 2,
         students: 2,
         completion: null,
+        biggestDropOff: null,
         rating: { average: 4.5, count: 2 },
       },
       {
@@ -226,6 +261,7 @@ describe("getInstructorOverview", () => {
         buyers: 1,
         students: 1,
         completion: null,
+        biggestDropOff: null,
         rating: { average: null, count: 0 },
       },
     ]);
@@ -807,7 +843,7 @@ describe("getCourseAnalytics", () => {
     progress(boss.id, secondLessons);
     rate(boss.id, second.id, 1);
 
-    expect(getCourseAnalytics(base.course.id, "all")).toEqual({
+    expect(getCourseAnalytics(base.course.id, "all")).toMatchObject({
       revenue: 10500,
       buyers: 2,
       students: 1,
@@ -832,7 +868,7 @@ describe("getCourseAnalytics", () => {
     purchase(other.id, base.course.id, 3000, "2026-12-01T00:00:00.000Z");
     enroll(other.id, base.course.id, "2026-12-01T00:00:00.000Z");
 
-    expect(getCourseAnalytics(base.course.id, "30d", now)).toEqual({
+    expect(getCourseAnalytics(base.course.id, "30d", now)).toMatchObject({
       revenue: 3000,
       buyers: 1,
       students: 1,
@@ -850,7 +886,7 @@ describe("getCourseAnalytics", () => {
   it("has zeros and no rates for a course with no students or sales", () => {
     addLessons(base.course.id, 1);
 
-    expect(getCourseAnalytics(base.course.id, "30d", now)).toEqual({
+    expect(getCourseAnalytics(base.course.id, "30d", now)).toMatchObject({
       revenue: 0,
       buyers: 0,
       students: 0,
@@ -859,5 +895,319 @@ describe("getCourseAnalytics", () => {
       rating: { average: null, count: 0 },
       allTime: { buyers: 0, students: 0 },
     });
+  });
+});
+
+describe("getCourseAnalytics funnel", () => {
+  const now = new Date("2026-12-30T15:00:00.000Z");
+
+  function getFunnel(courseId = base.course.id) {
+    return getCourseAnalytics(courseId, "30d", now).funnel;
+  }
+
+  /** Lesson title to how many students reached it, in funnel order. */
+  function getReached() {
+    return getFunnel().modules.flatMap((module) =>
+      module.lessons.map((lesson) => [lesson.title, lesson.reached])
+    );
+  }
+
+  it("groups lessons by module, ordered by module position then lesson position", () => {
+    // Created out of order, so ids disagree with positions.
+    addLessons(base.course.id, 1, 2);
+    const [first] = addLessons(base.course.id, 1, 1);
+    testDb
+      .insert(schema.lessons)
+      .values({ moduleId: first.moduleId, title: "Lesson 1.0", position: 0 })
+      .run();
+    addLessons(createCourse("Second Course").id, 1);
+
+    expect(getFunnel().modules).toMatchObject([
+      {
+        title: "Module 1",
+        lessons: [{ title: "Lesson 1.0" }, { title: "Lesson 1.1" }],
+      },
+      { title: "Module 2", lessons: [{ title: "Lesson 2.1" }] },
+    ]);
+  });
+
+  it("counts a student as reaching a lesson if they have progress on it or any later one", () => {
+    const { InProgress, NotStarted } = schema.LessonProgressStatus;
+    // The later module comes first by id.
+    const second = addLessons(base.course.id, 2, 2);
+    const first = addLessons(base.course.id, 2, 1);
+    const [starter, skipper, untouched] = [
+      "Starter",
+      "Skipper",
+      "Untouched",
+    ].map((name) => createUser(name));
+    for (const student of [starter, skipper, untouched]) {
+      enroll(student.id, base.course.id);
+    }
+    progress(starter.id, [first[0]], InProgress);
+    progress(skipper.id, [second[0]], InProgress);
+    progress(untouched.id, second, NotStarted);
+    // Unenrolled students leave their progress behind.
+    progress(createUser("Gone").id, [...first, ...second]);
+
+    expect(getReached()).toEqual([
+      ["Lesson 1.1", 2],
+      ["Lesson 1.2", 1],
+      ["Lesson 2.1", 1],
+      ["Lesson 2.2", 0],
+    ]);
+  });
+
+  // Matches the "Last 30 days" range: whole UTC days, including today.
+  const firstActive = "2026-12-01T00:00:00.000Z";
+  const lastInactive = "2026-11-30T23:59:59.999Z";
+  const longAgo = "2026-01-01T00:00:00.000Z";
+
+  /** Lesson title to how many students dropped off there, in funnel order. */
+  function getDroppedOff() {
+    return getFunnel().modules.flatMap((module) =>
+      module.lessons.map((lesson) => [lesson.title, lesson.droppedOff])
+    );
+  }
+
+  it("counts a student without activity for 30 days once, at the furthest lesson they reached", () => {
+    const first = addLessons(base.course.id, 2, 1);
+    const second = addLessons(base.course.id, 2, 2);
+    enroll(base.user.id, base.course.id, longAgo);
+    // Skips a lesson, and leaves the furthest one unfinished.
+    progress(base.user.id, [first[0]]);
+    progress(base.user.id, [second[0]], schema.LessonProgressStatus.InProgress);
+
+    expect(getDroppedOff()).toEqual([
+      ["Lesson 1.1", 0],
+      ["Lesson 1.2", 0],
+      ["Lesson 2.1", 1],
+      ["Lesson 2.2", 0],
+    ]);
+  });
+
+  it.each<[string, (lessonId: number, at: string) => void]>([
+    ["enrolment", (_, at) => enroll(base.user.id, base.course.id, at)],
+    [
+      "lesson completion",
+      (lessonId, at) => {
+        enroll(base.user.id, base.course.id, longAgo);
+        progress(base.user.id, [{ id: lessonId }], undefined, at);
+      },
+    ],
+    [
+      "quiz attempt",
+      (lessonId, at) => {
+        enroll(base.user.id, base.course.id, longAgo);
+        attempt(base.user.id, addQuiz(lessonId).id, false, at);
+      },
+    ],
+    [
+      "video watch event",
+      (lessonId, at) => {
+        enroll(base.user.id, base.course.id, longAgo);
+        watch(base.user.id, lessonId, at);
+      },
+    ],
+  ])("keeps a student active for 30 days after a %s", (_, act) => {
+    const countDroppedOff = (at: string) => {
+      testDb = createTestDb();
+      base = seedBaseData(testDb);
+      const [first, second] = addLessons(base.course.id, 3);
+      progress(base.user.id, [second], schema.LessonProgressStatus.InProgress);
+      act(first.id, at);
+      return getDroppedOff()[1];
+    };
+
+    expect(countDroppedOff(firstActive)).toEqual(["Lesson 1.2", 0]);
+    expect(countDroppedOff(lastInactive)).toEqual(["Lesson 1.2", 1]);
+  });
+
+  it("ignores activity in another course", () => {
+    const [lesson] = addLessons(base.course.id, 2);
+    const second = createCourse("Second Course");
+    const [secondLesson] = addLessons(second.id, 1);
+    enroll(base.user.id, base.course.id, longAgo);
+    progress(base.user.id, [lesson]);
+    enroll(base.user.id, second.id, firstActive);
+    progress(base.user.id, [secondLesson], undefined, firstActive);
+    attempt(base.user.id, addQuiz(secondLesson.id).id, true, firstActive);
+    watch(base.user.id, secondLesson.id, firstActive);
+
+    expect(getDroppedOff()[0]).toEqual(["Lesson 1.1", 1]);
+  });
+
+  it("never counts a completed student as dropped off", () => {
+    const lessons = addLessons(base.course.id, 2);
+    enroll(base.user.id, base.course.id, longAgo);
+    progress(base.user.id, lessons, undefined, longAgo);
+    // Reached the end without finishing everything.
+    const skipper = createUser("Skipper");
+    enroll(skipper.id, base.course.id, longAgo);
+    progress(skipper.id, [lessons[1]], undefined, longAgo);
+
+    expect(getDroppedOff()).toEqual([
+      ["Lesson 1.1", 0],
+      ["Lesson 1.2", 1],
+    ]);
+  });
+
+  it("counts dropped-off students with no progress as never started, not at a lesson", () => {
+    addLessons(base.course.id, 1);
+    const newcomer = createUser("Newcomer");
+    const gone = createUser("Gone");
+    enroll(base.user.id, base.course.id, longAgo);
+    enroll(newcomer.id, base.course.id, firstActive);
+    enroll(gone.id, createCourse("Second Course").id, longAgo);
+
+    expect(getFunnel()).toMatchObject({
+      students: 2,
+      neverStarted: 1,
+      biggestDropOff: null,
+    });
+    expect(getDroppedOff()).toEqual([["Lesson 1.1", 0]]);
+  });
+
+  /** Enrols students long ago who each stopped at the given lesson. */
+  function stopAt(lesson: { id: number }, ...names: string[]) {
+    for (const name of names) {
+      const student = createUser(name);
+      enroll(student.id, base.course.id, longAgo);
+      progress(student.id, [lesson], schema.LessonProgressStatus.InProgress);
+    }
+  }
+
+  it("names the lesson with the most dropped-off students, on the overview too", () => {
+    const lessons = addLessons(base.course.id, 3);
+    stopAt(lessons[0], "Amy");
+    stopAt(lessons[1], "Ben", "Cat");
+    // Never started is the largest group, but is not a lesson.
+    for (const name of ["Dan", "Eve", "Fay"]) {
+      enroll(createUser(name).id, base.course.id, longAgo);
+    }
+    const second = createCourse("Second Course");
+    addLessons(second.id, 1);
+
+    const expected = { id: lessons[1].id, title: "Lesson 1.2", droppedOff: 2 };
+    expect(getFunnel().biggestDropOff).toEqual(expected);
+    expect(
+      getInstructorOverview(base.instructor.id, "30d", now).courses
+    ).toMatchObject([
+      { title: "Second Course", biggestDropOff: null },
+      { title: "Test Course", biggestDropOff: expected },
+    ]);
+  });
+
+  it("gives a tie for the biggest drop-off to the earlier lesson", () => {
+    // The earlier lesson has the higher id.
+    const [later] = addLessons(base.course.id, 1, 2);
+    const [earlier] = addLessons(base.course.id, 1, 1);
+    stopAt(later, "Amy");
+    stopAt(earlier, "Ben");
+
+    expect(getFunnel().biggestDropOff?.title).toBe("Lesson 1.1");
+  });
+
+  it("has no biggest drop-off when nobody dropped off", () => {
+    const [lesson] = addLessons(base.course.id, 2);
+    enroll(base.user.id, base.course.id, firstActive);
+    progress(base.user.id, [lesson]);
+
+    expect(getFunnel().biggestDropOff).toBeNull();
+  });
+
+  it("does not follow the date range", () => {
+    const [lesson] = addLessons(base.course.id, 2);
+    stopAt(lesson, "Amy");
+
+    expect(getCourseAnalytics(base.course.id, "all", now).funnel).toEqual(
+      getFunnel()
+    );
+    expect(getDroppedOff()[0]).toEqual(["Lesson 1.1", 1]);
+  });
+});
+
+describe("getCourseAnalytics quizzes", () => {
+  const now = new Date("2026-12-30T15:00:00.000Z");
+
+  function getQuizzes() {
+    return getCourseAnalytics(base.course.id, "30d", now).quizzes;
+  }
+
+  it("counts each student once, as passed if any of their attempts did", () => {
+    const [lesson] = addLessons(base.course.id, 1);
+    const quiz = addQuiz(lesson.id);
+    const [retrier, slipper, failer, absent] = [
+      "Retrier",
+      "Slipper",
+      "Failer",
+      "Absent",
+    ].map((name) => createUser(name));
+    for (const student of [retrier, slipper, failer, absent]) {
+      enroll(student.id, base.course.id);
+    }
+    attempt(retrier.id, quiz.id, false);
+    attempt(retrier.id, quiz.id, false);
+    attempt(retrier.id, quiz.id, true);
+    // Passing still counts after a later failure.
+    attempt(slipper.id, quiz.id, true);
+    attempt(slipper.id, quiz.id, false);
+    attempt(failer.id, quiz.id, false);
+
+    expect(getQuizzes()).toEqual([
+      {
+        id: quiz.id,
+        title: "Quiz",
+        lessonTitle: "Lesson 1.1",
+        passRate: { percent: 67, passed: 2, attempted: 3 },
+      },
+    ]);
+  });
+
+  it("has no pass rate without attempts by enrolled students", () => {
+    const [lesson] = addLessons(base.course.id, 1);
+    const attempted = addQuiz(lesson.id, "Attempted");
+    addQuiz(lesson.id, "Untouched");
+    const second = createCourse("Second Course");
+    // Unenrolled here, though still in another course.
+    const gone = createUser("Gone");
+    enroll(gone.id, second.id);
+    attempt(gone.id, attempted.id, true);
+    enroll(base.user.id, base.course.id);
+
+    expect(getQuizzes()).toMatchObject([
+      { title: "Attempted", passRate: null },
+      { title: "Untouched", passRate: null },
+    ]);
+  });
+
+  it("leaves unenrolled students out of a quiz others attempted", () => {
+    const [lesson] = addLessons(base.course.id, 1);
+    const quiz = addQuiz(lesson.id);
+    enroll(base.user.id, base.course.id);
+    attempt(base.user.id, quiz.id, false);
+    attempt(createUser("Gone").id, quiz.id, true);
+
+    expect(getQuizzes()[0].passRate).toEqual({
+      percent: 0,
+      passed: 0,
+      attempted: 1,
+    });
+  });
+
+  it("lists this course's quizzes in lesson order, whatever the date range", () => {
+    const [later] = addLessons(base.course.id, 1, 2);
+    const [earlier] = addLessons(base.course.id, 1, 1);
+    const [elsewhere] = addLessons(createCourse("Second Course").id, 1);
+    const last = addQuiz(later.id, "Last");
+    addQuiz(earlier.id, "First");
+    addQuiz(elsewhere.id, "Elsewhere");
+    enroll(base.user.id, base.course.id, "2020-01-01T00:00:00.000Z");
+    attempt(base.user.id, last.id, true, "2020-01-02T00:00:00.000Z");
+
+    expect(getQuizzes()).toMatchObject([
+      { title: "First", passRate: null },
+      { title: "Last", passRate: { percent: 100, passed: 1, attempted: 1 } },
+    ]);
   });
 });

@@ -16,6 +16,8 @@ import {
   EmptyRangeState,
   EmptyState,
   HeadlineStats,
+  NumberCell,
+  NumberHeader,
   RangePicker,
   formatCount,
 } from "~/components/analytics";
@@ -53,35 +55,6 @@ export function HydrateFallback() {
       <Skeleton className="mt-8 h-80 rounded-xl" />
       <Skeleton className="mt-8 h-64 rounded-xl" />
     </div>
-  );
-}
-
-function NumberHeader({ children }: { children: React.ReactNode }) {
-  return (
-    <th scope="col" className="px-4 py-3 text-right font-medium">
-      {children}
-    </th>
-  );
-}
-
-function NumberCell({
-  value,
-  format,
-  empty,
-}: {
-  value: number;
-  format: (value: number) => string;
-  /** Shown instead of zero, where zero is possible. */
-  empty?: string;
-}) {
-  return (
-    <td className="px-4 py-3 text-right tabular-nums">
-      {value === 0 && empty ? (
-        <span className="text-muted-foreground">{empty}</span>
-      ) : (
-        format(value)
-      )}
-    </td>
   );
 }
 
@@ -228,8 +201,8 @@ export default function InstructorAnalytics({
           <h2 className="text-xl font-semibold">Courses</h2>
           <p className="mb-4 mt-1 text-sm text-muted-foreground">
             Revenue, buyers and students:{" "}
-            {ANALYTICS_RANGE_TEXT[range].label.toLowerCase()}. Completion rate
-            and average rating: all time.
+            {ANALYTICS_RANGE_TEXT[range].label.toLowerCase()}. Completion rate,
+            biggest drop-off and average rating: all time.
           </p>
           {courses.length === 0 ? (
             <EmptyState
@@ -251,6 +224,9 @@ export default function InstructorAnalytics({
                       <NumberHeader>Buyers</NumberHeader>
                       <NumberHeader>Students</NumberHeader>
                       <NumberHeader>Completion rate (all time)</NumberHeader>
+                      <th scope="col" className="px-4 py-3 font-medium">
+                        Biggest drop-off (all time)
+                      </th>
                       <th scope="col" className="px-4 py-3 font-medium">
                         Average rating (all time)
                       </th>
@@ -292,6 +268,11 @@ export default function InstructorAnalytics({
                         />
                         <td className="px-4 py-3 text-right tabular-nums">
                           <CompletionRate completion={course.completion} />
+                        </td>
+                        <td className="min-w-48 whitespace-normal px-4 py-3">
+                          {course.biggestDropOff?.title ?? (
+                            <span className="text-muted-foreground">—</span>
+                          )}
                         </td>
                         <td className="px-4 py-3">
                           <StarRating

@@ -7,10 +7,12 @@ import {
   inArray,
   lt,
   max,
+  ne,
   sql,
   type Column,
   type SQL,
 } from "drizzle-orm";
+import { union } from "drizzle-orm/sqlite-core";
 import { db } from "~/db";
 import {
   coupons,
@@ -22,7 +24,10 @@ import {
   lessons,
   modules,
   purchases,
+  quizAttempts,
+  quizzes,
   users,
+  videoWatchEvents,
 } from "~/db/schema";
 import type { AnalyticsRange } from "~/lib/analytics-range";
 import { getCoursesByInstructor } from "./courseService";
@@ -96,23 +101,24 @@ export function getInstructorOverview(
   const ownCourses = eq(courses.instructorId, instructorId);
   const instructorCourses = getCoursesByInstructor(instructorId);
 
-  const completion = getCompletionByCourse(
-    instructorCourses.map((course) => course.id)
+  const progress = getProgressByCourse(
+    instructorCourses.map((course) => course.id),
+    now
   );
 
   return {
     hasCourses: instructorCourses.length > 0,
     ...getTotalsWithChanges(ownCourses, period),
-    completion: poolCompletion([...completion.values()]),
+    completion: poolCompletion([...progress.values()]),
     revenueChart: getRevenueChart(ownCourses, range, period),
     topBuyers: getTopBuyers(ownCourses, period),
-    courses: getCourseRows(instructorCourses, completion, period),
+    courses: getCourseRows(instructorCourses, progress, period),
   };
 }
 
 /**
- * The headline figures for one course. Revenue, buyers and students follow the
- * date range; completion and rating are always all time. `allTime` tells a
+ * Everything about one course. Revenue, buyers and students follow the date
+ * range; completion, rating, the funnel and quizzes are always all time. `allTime` tells a
  * course with nobody in the range from one that has never had anyone.
  */
 export function getCourseAnalytics(
@@ -122,12 +128,19 @@ export function getCourseAnalytics(
 ) {
   const thisCourse = eq(courses.id, courseId);
   const { buyers, students } = getTotals(thisCourse, getPeriod("all", now));
+  const { completion, lessons, ...funnel } = getCourseProgress(
+    courseId,
+    getStandings([courseId], now),
+    getLessonsInOrder([courseId])
+  );
 
   return {
     ...getTotalsWithChanges(thisCourse, getPeriod(range, now)),
     allTime: { buyers, students },
-    completion: getCompletionByCourse([courseId]).get(courseId) ?? null,
+    completion,
     rating: getCourseRatingSummary(courseId),
+    funnel: { ...funnel, modules: groupByModule(lessons) },
+    quizzes: getQuizPassRates(courseId),
   };
 }
 
@@ -192,81 +205,303 @@ export type Completion = {
   enrolled: number;
 };
 
+function toPercent(part: number, whole: number) {
+  return Math.round((part / whole) * 100);
+}
+
 function toCompletion(completed: number, enrolled: number): Completion {
   return {
-    percent: Math.round((completed / enrolled) * 100),
+    percent: toPercent(completed, enrolled),
     completed,
     enrolled,
   };
 }
 
+/** Every enrolment counts equally, so this is not an average of the rates. */
+function poolCompletion(courseProgress: { completion: Completion | null }[]) {
+  const completions = courseProgress.flatMap(({ completion }) =>
+    completion ? [completion] : []
+  );
+  if (completions.length === 0) return null;
+  return toCompletion(
+    sumOf(completions, ({ completed }) => completed),
+    sumOf(completions, ({ enrolled }) => enrolled)
+  );
+}
+
+/** Ids settle equal positions, so every query agrees on which comes first. */
+const LESSON_ORDER = sql`${modules.position}, ${modules.id}, ${lessons.position}, ${lessons.id}`;
+
 /**
- * How many of each course's enrolments are completed, for all time. Courses
- * with no lessons or no students have no rate, so they have no entry.
+ * Everyone who did something dated in each course in the last 30 days: joined,
+ * completed a lesson, attempted a quiz or watched a video. Opening a lesson is
+ * not dated, so it doesn't count.
+ */
+function getActiveStudents(courseIds: number[], now: Date) {
+  const period = getPeriod("30d", now);
+  const isRecent = (date: Column, courseId: Column = modules.courseId) =>
+    and(inArray(courseId, courseIds), isWithin(date, period));
+
+  return union(
+    db
+      .select({ userId: enrollments.userId, courseId: enrollments.courseId })
+      .from(enrollments)
+      .where(isRecent(enrollments.enrolledAt, enrollments.courseId)),
+    db
+      .select({ userId: lessonProgress.userId, courseId: modules.courseId })
+      .from(lessonProgress)
+      .innerJoin(lessons, eq(lessonProgress.lessonId, lessons.id))
+      .innerJoin(modules, eq(lessons.moduleId, modules.id))
+      .where(isRecent(lessonProgress.completedAt)),
+    db
+      .select({ userId: quizAttempts.userId, courseId: modules.courseId })
+      .from(quizAttempts)
+      .innerJoin(quizzes, eq(quizAttempts.quizId, quizzes.id))
+      .innerJoin(lessons, eq(quizzes.lessonId, lessons.id))
+      .innerJoin(modules, eq(lessons.moduleId, modules.id))
+      .where(isRecent(quizAttempts.attemptedAt)),
+    db
+      .select({ userId: videoWatchEvents.userId, courseId: modules.courseId })
+      .from(videoWatchEvents)
+      .innerJoin(lessons, eq(videoWatchEvents.lessonId, lessons.id))
+      .innerJoin(modules, eq(lessons.moduleId, modules.id))
+      .where(isRecent(videoWatchEvents.createdAt))
+  ).as("active");
+}
+
+/**
+ * Enrolled students grouped by course and by the furthest lesson they have
+ * progress on: its number in course order, counting from 1, or 0 for none.
  *
  * Completed means every lesson currently in the course is done. The enrolment's
  * own `completedAt` is not used: no route ever sets it.
  */
-function getCompletionByCourse(courseIds: number[]) {
-  const lessonTotals = db
+function getStandings(courseIds: number[], now: Date) {
+  const lessonSteps = db
     .select({
+      lessonId: lessons.id,
       courseId: modules.courseId,
-      total: sql<number>`count(*)`.as("total"),
+      step: sql<number>`row_number() over (partition by ${modules.courseId} order by ${LESSON_ORDER})`.as(
+        "step"
+      ),
+      total: sql<number>`count(*) over (partition by ${modules.courseId})`.as(
+        "total"
+      ),
     })
     .from(lessons)
     .innerJoin(modules, eq(lessons.moduleId, modules.id))
     .where(inArray(modules.courseId, courseIds))
-    .groupBy(modules.courseId)
-    .as("lesson_totals");
+    .as("lesson_steps");
 
-  const lessonsDone = db
+  const isDone = eq(lessonProgress.status, LessonProgressStatus.Completed);
+  const reached = db
     .select({
       userId: lessonProgress.userId,
-      courseId: modules.courseId,
-      done: sql<number>`count(distinct ${lessonProgress.lessonId})`.as("done"),
+      courseId: lessonSteps.courseId,
+      furthest: sql<number>`max(${lessonSteps.step})`.as("furthest"),
+      finished:
+        sql<number>`count(distinct case when ${isDone} then ${lessonProgress.lessonId} end) = max(${lessonSteps.total})`.as(
+          "finished"
+        ),
     })
     .from(lessonProgress)
-    .innerJoin(lessons, eq(lessonProgress.lessonId, lessons.id))
-    .innerJoin(modules, eq(lessons.moduleId, modules.id))
-    .where(
-      and(
-        inArray(modules.courseId, courseIds),
-        eq(lessonProgress.status, LessonProgressStatus.Completed)
-      )
-    )
-    .groupBy(lessonProgress.userId, modules.courseId)
-    .as("lessons_done");
+    .innerJoin(lessonSteps, eq(lessonProgress.lessonId, lessonSteps.lessonId))
+    .where(ne(lessonProgress.status, LessonProgressStatus.NotStarted))
+    .groupBy(lessonProgress.userId, lessonSteps.courseId)
+    .as("reached");
 
-  const rows = db
+  const active = getActiveStudents(courseIds, now);
+
+  // Null, for students with no progress, counts as not finished.
+  const furthest = sql<number>`coalesce(${reached.furthest}, 0)`;
+  const isFinished = sql`coalesce(${reached.finished}, 0)`;
+
+  return db
     .select({
       courseId: enrollments.courseId,
-      enrolled: sql<number>`count(*)`,
-      completed: sql<number>`count(case when ${lessonsDone.done} = ${lessonTotals.total} then 1 end)`,
+      furthest,
+      students: sql<number>`count(distinct ${enrollments.userId})`,
+      completed: sql<number>`count(distinct case when ${isFinished} then ${enrollments.userId} end)`,
+      droppedOff: sql<number>`count(distinct case when not ${isFinished} and ${active.userId} is null then ${enrollments.userId} end)`,
     })
     .from(enrollments)
-    .innerJoin(lessonTotals, eq(lessonTotals.courseId, enrollments.courseId))
     .leftJoin(
-      lessonsDone,
+      reached,
       and(
-        eq(lessonsDone.courseId, enrollments.courseId),
-        eq(lessonsDone.userId, enrollments.userId)
+        eq(reached.courseId, enrollments.courseId),
+        eq(reached.userId, enrollments.userId)
       )
     )
-    .groupBy(enrollments.courseId)
+    .leftJoin(
+      active,
+      and(
+        eq(active.courseId, enrollments.courseId),
+        eq(active.userId, enrollments.userId)
+      )
+    )
+    .where(inArray(enrollments.courseId, courseIds))
+    .groupBy(enrollments.courseId, furthest)
     .all();
+}
+
+/** Every lesson in the courses, in course order. */
+function getLessonsInOrder(courseIds: number[]) {
+  return db
+    .select({
+      id: lessons.id,
+      title: lessons.title,
+      moduleId: modules.id,
+      moduleTitle: modules.title,
+      courseId: modules.courseId,
+    })
+    .from(lessons)
+    .innerJoin(modules, eq(lessons.moduleId, modules.id))
+    .where(inArray(modules.courseId, courseIds))
+    .orderBy(LESSON_ORDER)
+    .all();
+}
+
+/**
+ * How far one course's enrolled students get, for all time. A course with no
+ * lessons or no students has no completion. The standings and lessons may
+ * include other courses, so that callers can fetch several at once.
+ */
+function getCourseProgress(
+  courseId: number,
+  allStandings: ReturnType<typeof getStandings>,
+  allLessons: ReturnType<typeof getLessonsInOrder>
+) {
+  const standings = allStandings.filter((row) => row.courseId === courseId);
+  const byFurthest = new Map(standings.map((row) => [row.furthest, row]));
+  const students = sumOf(standings, (row) => row.students);
+  const completed = sumOf(standings, (row) => row.completed);
+
+  // Whoever stopped before a lesson is no longer there to reach it.
+  let remaining = students;
+  const courseLessons = allLessons
+    .filter((lesson) => lesson.courseId === courseId)
+    .map((lesson, index) => {
+      remaining -= byFurthest.get(index)?.students ?? 0;
+      return {
+        ...lesson,
+        reached: remaining,
+        droppedOff: byFurthest.get(index + 1)?.droppedOff ?? 0,
+      };
+    });
+
+  return {
+    students,
+    completion:
+      courseLessons.length > 0 && students > 0
+        ? toCompletion(completed, students)
+        : null,
+    neverStarted: byFurthest.get(0)?.droppedOff ?? 0,
+    biggestDropOff: getBiggestDropOff(courseLessons),
+    lessons: courseLessons,
+  };
+}
+
+export type CourseFunnel = ReturnType<typeof getCourseAnalytics>["funnel"];
+
+type CourseProgress = ReturnType<typeof getCourseProgress>;
+
+function getProgressByCourse(courseIds: number[], now: Date) {
+  const standings = getStandings(courseIds, now);
+  const courseLessons = getLessonsInOrder(courseIds);
 
   return new Map(
-    rows.map((row) => [row.courseId, toCompletion(row.completed, row.enrolled)])
+    courseIds.map((id) => [id, getCourseProgress(id, standings, courseLessons)])
   );
 }
 
-/** Every enrolment counts equally, so this is not an average of the rates. */
-function poolCompletion(completions: Completion[]) {
-  if (completions.length === 0) return null;
-  return toCompletion(
-    completions.reduce((sum, { completed }) => sum + completed, 0),
-    completions.reduce((sum, { enrolled }) => sum + enrolled, 0)
+/** Null if nobody dropped off. Expects course order: a tie goes to the first. */
+function getBiggestDropOff(courseLessons: FunnelLesson[]) {
+  let biggest: FunnelLesson | null = null;
+  for (const lesson of courseLessons) {
+    if (lesson.droppedOff > (biggest?.droppedOff ?? 0)) biggest = lesson;
+  }
+  return (
+    biggest && {
+      id: biggest.id,
+      title: biggest.title,
+      droppedOff: biggest.droppedOff,
+    }
   );
+}
+
+function sumOf<Row>(rows: Row[], getValue: (row: Row) => number) {
+  return rows.reduce((sum, row) => sum + getValue(row), 0);
+}
+
+type FunnelLesson = {
+  id: number;
+  title: string;
+  reached: number;
+  droppedOff: number;
+};
+
+/** Expects lessons in course order, so each module's are next to each other. */
+function groupByModule(funnelLessons: CourseProgress["lessons"]) {
+  const grouped: { id: number; title: string; lessons: FunnelLesson[] }[] = [];
+
+  for (const lesson of funnelLessons) {
+    let current = grouped.at(-1);
+    if (current?.id !== lesson.moduleId) {
+      current = { id: lesson.moduleId, title: lesson.moduleTitle, lessons: [] };
+      grouped.push(current);
+    }
+    const { id, title, reached, droppedOff } = lesson;
+    current.lessons.push({ id, title, reached, droppedOff });
+  }
+
+  return grouped;
+}
+
+export type QuizPassRate = {
+  percent: number;
+  passed: number;
+  attempted: number;
+};
+
+/**
+ * Of the enrolled students who attempted each quiz, how many have ever passed
+ * it, for all time. Quizzes nobody has attempted have no pass rate.
+ */
+function getQuizPassRates(courseId: number) {
+  // Counted through the enrolment, which leaves out unenrolled students.
+  const attempted = sql<number>`count(distinct ${enrollments.userId})`;
+  const passed = sql<number>`count(distinct case when ${quizAttempts.passed} then ${enrollments.userId} end)`;
+
+  return db
+    .select({
+      id: quizzes.id,
+      title: quizzes.title,
+      lessonTitle: lessons.title,
+      attempted,
+      passed,
+    })
+    .from(quizzes)
+    .innerJoin(lessons, eq(quizzes.lessonId, lessons.id))
+    .innerJoin(modules, eq(lessons.moduleId, modules.id))
+    .leftJoin(quizAttempts, eq(quizAttempts.quizId, quizzes.id))
+    .leftJoin(
+      enrollments,
+      and(
+        eq(enrollments.userId, quizAttempts.userId),
+        eq(enrollments.courseId, modules.courseId)
+      )
+    )
+    .where(eq(modules.courseId, courseId))
+    .groupBy(quizzes.id)
+    .orderBy(LESSON_ORDER, quizzes.id)
+    .all()
+    .map(({ attempted, passed, ...quiz }) => ({
+      ...quiz,
+      passRate:
+        attempted > 0
+          ? { percent: toPercent(passed, attempted), passed, attempted }
+          : null,
+    }));
 }
 
 const CHART_UNITS = {
@@ -393,7 +628,7 @@ function getTopBuyers(courseFilter: SQL, period: Period) {
 
 function getCourseRows(
   instructorCourses: ReturnType<typeof getCoursesByInstructor>,
-  completion: Map<number, Completion>,
+  progress: Map<number, CourseProgress>,
   period: Period
 ) {
   const courseIds = instructorCourses.map((course) => course.id);
@@ -445,7 +680,8 @@ function getCourseRows(
       revenue: salesByCourse.get(course.id)?.revenue ?? 0,
       buyers: salesByCourse.get(course.id)?.buyers ?? 0,
       students: studentsByCourse.get(course.id) ?? 0,
-      completion: completion.get(course.id) ?? null,
+      completion: progress.get(course.id)?.completion ?? null,
+      biggestDropOff: progress.get(course.id)?.biggestDropOff ?? null,
       rating: ratings.get(course.id) ?? { average: null, count: 0 },
     }))
     .sort((a, b) => b.revenue - a.revenue || a.title.localeCompare(b.title));

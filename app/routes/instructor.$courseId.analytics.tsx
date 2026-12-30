@@ -8,11 +8,18 @@ import { analyticsRangeSchema } from "~/lib/analytics-range";
 import {
   AnalyticsError,
   EmptyRangeState,
+  EmptyState,
   HeadlineStats,
+  NumberCell,
+  NumberHeader,
+  PassRate,
   RangePicker,
   StatCard,
+  formatCount,
 } from "~/components/analytics";
+import { LessonFunnel } from "~/components/lesson-funnel";
 import { StarRating } from "~/components/star-rating";
+import { Card, CardContent } from "~/components/ui/card";
 import { Skeleton } from "~/components/ui/skeleton";
 
 export function meta({ loaderData }: Route.MetaArgs) {
@@ -64,6 +71,8 @@ export function HydrateFallback() {
           <Skeleton key={i} className="h-32 rounded-xl" />
         ))}
       </div>
+      <Skeleton className="mt-8 h-96 rounded-xl" />
+      <Skeleton className="mt-8 h-48 rounded-xl" />
     </div>
   );
 }
@@ -76,10 +85,69 @@ function getMissing(buyers: number, students: number) {
   return null;
 }
 
+function Quizzes({
+  quizzes,
+}: {
+  quizzes: Route.ComponentProps["loaderData"]["quizzes"];
+}) {
+  return (
+    <section className="mt-8">
+      <h2 className="text-xl font-semibold">Quiz pass rates</h2>
+      <p className="mb-4 mt-1 text-sm text-muted-foreground">
+        All time. Of the enrolled students who attempted each quiz, how many
+        have ever passed it.
+      </p>
+      {quizzes.length === 0 ? (
+        <EmptyState title="No quizzes yet" className="rounded-xl border">
+          Pass rates will appear here once a lesson has a quiz.
+        </EmptyState>
+      ) : (
+        <Card className="py-0">
+          <CardContent className="overflow-x-auto px-0">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b text-left text-muted-foreground">
+                  <th scope="col" className="px-4 py-3 font-medium">
+                    Quiz
+                  </th>
+                  <th scope="col" className="px-4 py-3 font-medium">
+                    Lesson
+                  </th>
+                  <NumberHeader>Attempted by</NumberHeader>
+                  <NumberHeader>Pass rate</NumberHeader>
+                </tr>
+              </thead>
+              <tbody>
+                {quizzes.map((quiz) => (
+                  <tr key={quiz.id} className="border-b last:border-0">
+                    <th scope="row" className="px-4 py-3 text-left font-medium">
+                      {quiz.title}
+                    </th>
+                    <td className="px-4 py-3">{quiz.lessonTitle}</td>
+                    <NumberCell
+                      value={quiz.passRate?.attempted ?? 0}
+                      format={formatCount}
+                      empty="No students"
+                    />
+                    <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums">
+                      <PassRate passRate={quiz.passRate} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </CardContent>
+        </Card>
+      )}
+    </section>
+  );
+}
+
 export default function InstructorCourseAnalytics({
   loaderData,
 }: Route.ComponentProps) {
-  const { range, course, buyers, students, rating, allTime } = loaderData;
+  const { range, course, buyers, students, rating, allTime, funnel, quizzes } =
+    loaderData;
   const missing = getMissing(buyers, students);
   const longerRangeHelps =
     (buyers === 0 && allTime.buyers > 0) ||
@@ -139,6 +207,28 @@ export default function InstructorCourseAnalytics({
           This page will fill in as people buy and join the course.
         </EmptyRangeState>
       )}
+
+      <section className="mt-8">
+        <h2 className="text-xl font-semibold">Where students stop</h2>
+        <p className="mb-4 mt-1 text-sm text-muted-foreground">
+          All time. A student has dropped off if they haven't finished the
+          course and have done nothing in it for 30 days. They count once, at
+          the furthest lesson they reached.
+        </p>
+        {funnel.modules.length === 0 ? (
+          <EmptyState title="No lessons yet" className="rounded-xl border">
+            The funnel will appear here once the course has lessons.
+          </EmptyState>
+        ) : funnel.students === 0 ? (
+          <EmptyState title="No students yet" className="rounded-xl border">
+            The funnel will appear here once someone joins the course.
+          </EmptyState>
+        ) : (
+          <LessonFunnel {...funnel} />
+        )}
+      </section>
+
+      <Quizzes quizzes={quizzes} />
     </div>
   );
 }
