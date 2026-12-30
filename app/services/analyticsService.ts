@@ -1,4 +1,4 @@
-import { eq, sql } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import { db } from "~/db";
 import { courses, CourseStatus, enrollments, purchases } from "~/db/schema";
 import { getCoursesByInstructor } from "./courseService";
@@ -42,14 +42,15 @@ export function getInstructorOverview(instructorId: number) {
     revenue: sales?.revenue ?? 0,
     buyers: sales?.buyers ?? 0,
     students: enrolled?.students ?? 0,
-    courses: getCourseRows(instructorId, instructorCourses),
+    courses: getCourseRows(instructorCourses),
   };
 }
 
 function getCourseRows(
-  instructorId: number,
   instructorCourses: ReturnType<typeof getCoursesByInstructor>
 ) {
+  const courseIds = instructorCourses.map((course) => course.id);
+
   const revenueByCourse = new Map(
     db
       .select({
@@ -57,8 +58,7 @@ function getCourseRows(
         revenue: sql<number>`sum(${purchases.amountPaid})`,
       })
       .from(purchases)
-      .innerJoin(courses, eq(purchases.courseId, courses.id))
-      .where(eq(courses.instructorId, instructorId))
+      .where(inArray(purchases.courseId, courseIds))
       .groupBy(purchases.courseId)
       .all()
       .map((row) => [row.courseId, row.revenue])
@@ -71,16 +71,13 @@ function getCourseRows(
         students: sql<number>`count(distinct ${enrollments.userId})`,
       })
       .from(enrollments)
-      .innerJoin(courses, eq(enrollments.courseId, courses.id))
-      .where(eq(courses.instructorId, instructorId))
+      .where(inArray(enrollments.courseId, courseIds))
       .groupBy(enrollments.courseId)
       .all()
       .map((row) => [row.courseId, row.students])
   );
 
-  const ratings = getCourseRatingSummaries(
-    instructorCourses.map((course) => course.id)
-  );
+  const ratings = getCourseRatingSummaries(courseIds);
 
   return instructorCourses
     .filter(

@@ -51,7 +51,7 @@ export function HydrateFallback() {
     <div className="mx-auto max-w-7xl p-6 lg:p-8">
       <Skeleton className="h-9 w-40" />
       <Skeleton className="mt-2 h-5 w-72" />
-      <div className="mt-8 grid gap-6 sm:grid-cols-3">
+      <div className="mt-8 grid gap-6 lg:grid-cols-3">
         {Array.from({ length: 3 }).map((_, i) => (
           <Skeleton key={i} className="h-32 rounded-xl" />
         ))}
@@ -122,7 +122,7 @@ export default function InstructorAnalytics({
         </div>
       ) : (
         <>
-          <div className="mb-8 grid gap-6 sm:grid-cols-3">
+          <div className="mb-8 grid gap-6 lg:grid-cols-3">
             <StatCard
               label="Revenue"
               // formatPrice renders 0 as "Free", which is wrong for a total.

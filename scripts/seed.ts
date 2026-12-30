@@ -2173,7 +2173,7 @@ You've completed the Building REST APIs course. You now have the skills to build
   console.log(`  Enrollments: ${countRows("enrollments")}`);
   console.log("  Course ratings: 6");
   console.log("  Lesson comments: 15 (4 questions awaiting an answer)");
-  console.log(`  Purchases: ${countRows("purchases")} (3 of them team purchases)`);
+  console.log(`  Purchases: ${countRows("purchases")} (${1 + widerTeams.length} of them team purchases)`);
   console.log(`  Teams: ${countRows("teams")} (with ${countRows("coupons")} coupons)`);
 }
 
