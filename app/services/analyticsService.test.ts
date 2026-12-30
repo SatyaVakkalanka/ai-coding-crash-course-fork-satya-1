@@ -13,7 +13,7 @@ vi.mock("~/db", () => ({
 }));
 
 // Import after mock so the module picks up our test db
-import { getInstructorOverview } from "./analyticsService";
+import { getCourseAnalytics, getInstructorOverview } from "./analyticsService";
 
 function createUser(name: string, role = schema.UserRole.Student) {
   return testDb
@@ -81,6 +81,39 @@ function enroll(userId: number, courseId: number, enrolledAt?: string) {
     .insert(schema.enrollments)
     .values({ userId, courseId, enrolledAt })
     .run();
+}
+
+/** Adds a module holding the given number of lessons. */
+function addLessons(courseId: number, count: number, position = 1) {
+  const module = testDb
+    .insert(schema.modules)
+    .values({ courseId, title: `Module ${position}`, position })
+    .returning()
+    .get();
+  return Array.from({ length: count }, (_, index) =>
+    testDb
+      .insert(schema.lessons)
+      .values({
+        moduleId: module.id,
+        title: `Lesson ${position}.${index + 1}`,
+        position: index + 1,
+      })
+      .returning()
+      .get()
+  );
+}
+
+function progress(
+  userId: number,
+  lessons: { id: number }[],
+  status = schema.LessonProgressStatus.Completed
+) {
+  for (const lesson of lessons) {
+    testDb
+      .insert(schema.lessonProgress)
+      .values({ userId, lessonId: lesson.id, status })
+      .run();
+  }
 }
 
 function rate(userId: number, courseId: number, rating: number) {
@@ -182,6 +215,7 @@ describe("getInstructorOverview", () => {
         revenue: 6500,
         buyers: 2,
         students: 2,
+        completion: null,
         rating: { average: 4.5, count: 2 },
       },
       {
@@ -191,6 +225,7 @@ describe("getInstructorOverview", () => {
         revenue: 1000,
         buyers: 1,
         students: 1,
+        completion: null,
         rating: { average: null, count: 0 },
       },
     ]);
@@ -242,6 +277,7 @@ describe("getInstructorOverview", () => {
       buyers: 0,
       students: 0,
       changes: { revenue: null, buyers: null, students: null },
+      completion: null,
       revenueChart: { unit: "month", bars: [] },
       topBuyers: [],
       courses: [],
@@ -616,5 +652,204 @@ describe("getInstructorOverview top buyers", () => {
       { name: "Ben", spent: 2000, purchases: 1, seats: 1 },
       { name: "Amy", spent: 1000, purchases: 1, seats: 1 },
     ]);
+  });
+});
+
+describe("getInstructorOverview completion", () => {
+  function getCompletion() {
+    return getInstructorOverview(base.instructor.id, "all").completion;
+  }
+
+  it("counts students who have completed every lesson, across modules", () => {
+    const first = addLessons(base.course.id, 2, 1);
+    const second = addLessons(base.course.id, 1, 2);
+    const [finished, partial, started, idle] = [
+      "Finished",
+      "Partial",
+      "Started",
+      "Idle",
+    ].map((name) => createUser(name));
+    for (const student of [finished, partial, started, idle]) {
+      enroll(student.id, base.course.id);
+    }
+    progress(finished.id, [...first, ...second]);
+    progress(partial.id, first);
+    progress(
+      started.id,
+      [...first, ...second],
+      schema.LessonProgressStatus.InProgress
+    );
+
+    expect(getCompletion()).toEqual({ percent: 25, completed: 1, enrolled: 4 });
+  });
+
+  it("gives each course its own rate and pools the enrolments overall", () => {
+    const second = createCourse("Second Course");
+    const firstLessons = addLessons(base.course.id, 1);
+    const secondLessons = addLessons(second.id, 2);
+    // Finishes both courses, so counts as two completed enrolments.
+    enroll(base.user.id, base.course.id);
+    enroll(base.user.id, second.id);
+    progress(base.user.id, [...firstLessons, ...secondLessons]);
+    for (const name of ["Amy", "Ben", "Cat"]) {
+      enroll(createUser(name).id, second.id);
+    }
+
+    const { completion, courses } = getInstructorOverview(
+      base.instructor.id,
+      "all"
+    );
+
+    expect(courses).toMatchObject([
+      {
+        title: "Second Course",
+        completion: { percent: 25, completed: 1, enrolled: 4 },
+      },
+      {
+        title: "Test Course",
+        completion: { percent: 100, completed: 1, enrolled: 1 },
+      },
+    ]);
+    // Averaging the two rates would give 63%.
+    expect(completion).toEqual({ percent: 40, completed: 2, enrolled: 5 });
+  });
+
+  it("ignores the enrolment's completion date", () => {
+    const lessons = addLessons(base.course.id, 1);
+    const undated = createUser("Undated");
+    testDb
+      .insert(schema.enrollments)
+      .values({
+        userId: base.user.id,
+        courseId: base.course.id,
+        completedAt: "2026-01-01T00:00:00.000Z",
+      })
+      .run();
+    enroll(undated.id, base.course.id);
+    progress(undated.id, lessons);
+
+    expect(getCompletion()).toEqual({ percent: 50, completed: 1, enrolled: 2 });
+
+    // A new lesson makes earlier finishers incomplete again.
+    addLessons(base.course.id, 1, 2);
+    expect(getCompletion()).toEqual({ percent: 0, completed: 0, enrolled: 2 });
+  });
+
+  it("has no rate for courses without lessons or students, and leaves them out overall", () => {
+    const noLessons = createCourse("No Lessons");
+    const noStudents = createCourse("No Students");
+    addLessons(noStudents.id, 1);
+    enroll(base.user.id, noLessons.id);
+    expect(getCompletion()).toBeNull();
+
+    const lessons = addLessons(base.course.id, 1);
+    enroll(base.user.id, base.course.id);
+    progress(base.user.id, lessons);
+
+    const { completion, courses } = getInstructorOverview(
+      base.instructor.id,
+      "all"
+    );
+    expect(completion).toEqual({ percent: 100, completed: 1, enrolled: 1 });
+    expect(courses).toMatchObject([
+      { title: "No Lessons", completion: null },
+      { title: "No Students", completion: null },
+      { title: "Test Course", completion: { percent: 100 } },
+    ]);
+  });
+
+  it("excludes students who have unenrolled, even if they finished", () => {
+    // Unenrolling deletes the enrolment and leaves the lesson progress.
+    const lessons = addLessons(base.course.id, 1);
+    progress(createUser("Gone").id, lessons);
+    enroll(base.user.id, base.course.id);
+
+    expect(getCompletion()).toEqual({ percent: 0, completed: 0, enrolled: 1 });
+  });
+
+  it("does not follow the date range", () => {
+    const now = new Date("2026-12-30T15:00:00.000Z");
+    const lessons = addLessons(base.course.id, 1);
+    enroll(base.user.id, base.course.id, "2020-01-01T00:00:00.000Z");
+    progress(base.user.id, lessons);
+
+    const overview = getInstructorOverview(base.instructor.id, "30d", now);
+
+    const expected = { percent: 100, completed: 1, enrolled: 1 };
+    expect(overview.students).toBe(0);
+    expect(overview.completion).toEqual(expected);
+    expect(overview.courses[0].completion).toEqual(expected);
+  });
+});
+
+describe("getCourseAnalytics", () => {
+  const now = new Date("2026-12-30T15:00:00.000Z");
+
+  it("reports one course on its own, without the instructor's others", () => {
+    const second = createCourse("Second Course");
+    const boss = createUser("Boss");
+    const lessons = addLessons(base.course.id, 1);
+    const secondLessons = addLessons(second.id, 1);
+    addSeats(purchase(boss.id, base.course.id, 9000), 3, base.user.id);
+    purchase(base.user.id, base.course.id, 1000);
+    purchase(base.user.id, base.course.id, 500);
+    enroll(base.user.id, base.course.id);
+    progress(base.user.id, lessons);
+    rate(base.user.id, base.course.id, 4);
+
+    purchase(boss.id, second.id, 7000);
+    enroll(boss.id, second.id);
+    progress(boss.id, secondLessons);
+    rate(boss.id, second.id, 1);
+
+    expect(getCourseAnalytics(base.course.id, "all")).toEqual({
+      revenue: 10500,
+      buyers: 2,
+      students: 1,
+      changes: { revenue: null, buyers: null, students: null },
+      completion: { percent: 100, completed: 1, enrolled: 1 },
+      rating: { average: 4, count: 1 },
+    });
+  });
+
+  it("follows the date range and compares with the previous period, except for completion and rating", () => {
+    const second = createCourse("Second Course");
+    const other = createUser("Other");
+    const lessons = addLessons(base.course.id, 1);
+    // Previous period: 1 to 30 November.
+    purchase(base.user.id, base.course.id, 2000, "2026-11-30T23:59:59.999Z");
+    enroll(base.user.id, base.course.id, "2026-11-30T23:59:59.999Z");
+    progress(base.user.id, lessons);
+    rate(base.user.id, base.course.id, 5);
+    purchase(other.id, second.id, 9000, "2026-11-15T00:00:00.000Z");
+    // Current period: 1 to 30 December.
+    purchase(other.id, base.course.id, 3000, "2026-12-01T00:00:00.000Z");
+    enroll(other.id, base.course.id, "2026-12-01T00:00:00.000Z");
+
+    expect(getCourseAnalytics(base.course.id, "30d", now)).toEqual({
+      revenue: 3000,
+      buyers: 1,
+      students: 1,
+      changes: {
+        revenue: { previous: 2000, percent: 50 },
+        buyers: { previous: 1, percent: 0 },
+        students: { previous: 1, percent: 0 },
+      },
+      completion: { percent: 50, completed: 1, enrolled: 2 },
+      rating: { average: 5, count: 1 },
+    });
+  });
+
+  it("has zeros and no rates for a course with no students or sales", () => {
+    addLessons(base.course.id, 1);
+
+    expect(getCourseAnalytics(base.course.id, "30d", now)).toEqual({
+      revenue: 0,
+      buyers: 0,
+      students: 0,
+      changes: { revenue: null, buyers: null, students: null },
+      completion: null,
+      rating: { average: null, count: 0 },
+    });
   });
 });

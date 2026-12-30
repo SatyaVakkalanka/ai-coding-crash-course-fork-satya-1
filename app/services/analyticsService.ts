@@ -9,6 +9,7 @@ import {
   max,
   sql,
   type Column,
+  type SQL,
 } from "drizzle-orm";
 import { db } from "~/db";
 import {
@@ -16,12 +17,19 @@ import {
   courses,
   CourseStatus,
   enrollments,
+  lessonProgress,
+  LessonProgressStatus,
+  lessons,
+  modules,
   purchases,
   users,
 } from "~/db/schema";
 import type { AnalyticsRange } from "~/lib/analytics-range";
 import { getCoursesByInstructor } from "./courseService";
-import { getCourseRatingSummaries } from "./courseRatingService";
+import {
+  getCourseRatingSummaries,
+  getCourseRatingSummary,
+} from "./courseRatingService";
 
 // ─── Analytics Service ───
 // Owns every calculation behind the instructor analytics pages.
@@ -77,7 +85,7 @@ function isWithin(column: Column, { start, end }: Period) {
  *
  * Drafts nobody has ever joined or bought are left out of `courses`, whatever
  * the range; `hasCourses` still counts them, so callers can tell "no courses"
- * from "nothing to report". Ratings are always all time.
+ * from "nothing to report". Completion and ratings are always all time.
  */
 export function getInstructorOverview(
   instructorId: number,
@@ -85,32 +93,42 @@ export function getInstructorOverview(
   now: Date = new Date()
 ) {
   const period = getPeriod(range, now);
-  const previousPeriod = getPreviousPeriod(period);
+  const ownCourses = eq(courses.instructorId, instructorId);
   const instructorCourses = getCoursesByInstructor(instructorId);
 
-  const totals = getTotals(instructorId, period);
-  const previous = previousPeriod && getTotals(instructorId, previousPeriod);
+  const completion = getCompletionByCourse(
+    instructorCourses.map((course) => course.id)
+  );
 
   return {
     hasCourses: instructorCourses.length > 0,
-    ...totals,
-    changes: {
-      revenue: getChange(totals.revenue, previous?.revenue),
-      buyers: getChange(totals.buyers, previous?.buyers),
-      students: getChange(totals.students, previous?.students),
-    },
-    revenueChart: getRevenueChart(instructorId, range, period),
-    topBuyers: getTopBuyers(instructorId, period),
-    courses: getCourseRows(instructorCourses, period),
+    ...getTotalsWithChanges(ownCourses, period),
+    completion: poolCompletion([...completion.values()]),
+    revenueChart: getRevenueChart(ownCourses, range, period),
+    topBuyers: getTopBuyers(ownCourses, period),
+    courses: getCourseRows(instructorCourses, completion, period),
+  };
+}
+
+/**
+ * The headline figures for one course. Revenue, buyers and students follow the
+ * date range; completion and rating are always all time.
+ */
+export function getCourseAnalytics(
+  courseId: number,
+  range: AnalyticsRange,
+  now: Date = new Date()
+) {
+  return {
+    ...getTotalsWithChanges(eq(courses.id, courseId), getPeriod(range, now)),
+    completion: getCompletionByCourse([courseId]).get(courseId) ?? null,
+    rating: getCourseRatingSummary(courseId),
   };
 }
 
 /** Shared so the totals, the chart and the top buyers count the same sales. */
-function isSaleWithin(instructorId: number, period: Period) {
-  return and(
-    eq(courses.instructorId, instructorId),
-    isWithin(purchases.createdAt, period)
-  );
+function isSaleWithin(courseFilter: SQL, period: Period) {
+  return and(courseFilter, isWithin(purchases.createdAt, period));
 }
 
 /** Null when there is nothing meaningful to compare with. */
@@ -122,7 +140,23 @@ function getChange(current: number, previous: number | undefined) {
   };
 }
 
-function getTotals(instructorId: number, period: Period) {
+function getTotalsWithChanges(courseFilter: SQL, period: Period) {
+  const previousPeriod = getPreviousPeriod(period);
+  const totals = getTotals(courseFilter, period);
+  const previous = previousPeriod && getTotals(courseFilter, previousPeriod);
+
+  return {
+    ...totals,
+    changes: {
+      revenue: getChange(totals.revenue, previous?.revenue),
+      buyers: getChange(totals.buyers, previous?.buyers),
+      students: getChange(totals.students, previous?.students),
+    },
+  };
+}
+
+/** `courseFilter` is a condition on `courses` choosing which ones to count. */
+function getTotals(courseFilter: SQL, period: Period) {
   const sales = db
     .select({
       revenue: sql<number>`coalesce(sum(${purchases.amountPaid}), 0)`,
@@ -130,19 +164,14 @@ function getTotals(instructorId: number, period: Period) {
     })
     .from(purchases)
     .innerJoin(courses, eq(purchases.courseId, courses.id))
-    .where(isSaleWithin(instructorId, period))
+    .where(isSaleWithin(courseFilter, period))
     .get();
 
   const enrolled = db
     .select({ students: sql<number>`count(distinct ${enrollments.userId})` })
     .from(enrollments)
     .innerJoin(courses, eq(enrollments.courseId, courses.id))
-    .where(
-      and(
-        eq(courses.instructorId, instructorId),
-        isWithin(enrollments.enrolledAt, period)
-      )
-    )
+    .where(and(courseFilter, isWithin(enrollments.enrolledAt, period)))
     .get();
 
   return {
@@ -150,6 +179,89 @@ function getTotals(instructorId: number, period: Period) {
     buyers: sales?.buyers ?? 0,
     students: enrolled?.students ?? 0,
   };
+}
+
+export type Completion = {
+  percent: number;
+  completed: number;
+  enrolled: number;
+};
+
+function toCompletion(completed: number, enrolled: number): Completion {
+  return {
+    percent: Math.round((completed / enrolled) * 100),
+    completed,
+    enrolled,
+  };
+}
+
+/**
+ * How many of each course's enrolments are completed, for all time. Courses
+ * with no lessons or no students have no rate, so they have no entry.
+ *
+ * Completed means every lesson currently in the course is done. The enrolment's
+ * own `completedAt` is not used: no route ever sets it.
+ */
+function getCompletionByCourse(courseIds: number[]) {
+  const lessonTotals = db
+    .select({
+      courseId: modules.courseId,
+      total: sql<number>`count(*)`.as("total"),
+    })
+    .from(lessons)
+    .innerJoin(modules, eq(lessons.moduleId, modules.id))
+    .where(inArray(modules.courseId, courseIds))
+    .groupBy(modules.courseId)
+    .as("lesson_totals");
+
+  const lessonsDone = db
+    .select({
+      userId: lessonProgress.userId,
+      courseId: modules.courseId,
+      done: sql<number>`count(distinct ${lessonProgress.lessonId})`.as("done"),
+    })
+    .from(lessonProgress)
+    .innerJoin(lessons, eq(lessonProgress.lessonId, lessons.id))
+    .innerJoin(modules, eq(lessons.moduleId, modules.id))
+    .where(
+      and(
+        inArray(modules.courseId, courseIds),
+        eq(lessonProgress.status, LessonProgressStatus.Completed)
+      )
+    )
+    .groupBy(lessonProgress.userId, modules.courseId)
+    .as("lessons_done");
+
+  const rows = db
+    .select({
+      courseId: enrollments.courseId,
+      enrolled: sql<number>`count(*)`,
+      completed: sql<number>`count(case when ${lessonsDone.done} = ${lessonTotals.total} then 1 end)`,
+    })
+    .from(enrollments)
+    .innerJoin(lessonTotals, eq(lessonTotals.courseId, enrollments.courseId))
+    .leftJoin(
+      lessonsDone,
+      and(
+        eq(lessonsDone.courseId, enrollments.courseId),
+        eq(lessonsDone.userId, enrollments.userId)
+      )
+    )
+    .groupBy(enrollments.courseId)
+    .all();
+
+  return new Map(
+    rows.map((row) => [row.courseId, toCompletion(row.completed, row.enrolled)])
+  );
+}
+
+/** Every enrolment counts equally, so this is not an average of the rates. */
+function poolCompletion(completions: Completion[]) {
+  if (completions.length === 0) return null;
+  return toCompletion(
+    completions.reduce((sum, { completed }) => sum + completed, 0),
+    completions.reduce((sum, { enrolled }) => sum + enrolled, 0)
+  );
 }
 
 const CHART_UNITS = {
@@ -167,7 +279,7 @@ export type ChartUnit = (typeof CHART_UNITS)[AnalyticsRange];
  * first one can be before the range does; only sales in the range are counted.
  */
 function getRevenueChart(
-  instructorId: number,
+  courseFilter: SQL,
   range: AnalyticsRange,
   period: Period
 ) {
@@ -182,7 +294,7 @@ function getRevenueChart(
     })
     .from(purchases)
     .innerJoin(courses, eq(purchases.courseId, courses.id))
-    .where(isSaleWithin(instructorId, period))
+    .where(isSaleWithin(courseFilter, period))
     .groupBy(saleDay)
     .orderBy(saleDay)
     .all();
@@ -238,8 +350,8 @@ function getNextUnitStart(start: Date, unit: ChartUnit) {
 
 const TOP_BUYERS_LIMIT = 10;
 
-/** The people who spent the most on the instructor's courses, enrolled or not. */
-function getTopBuyers(instructorId: number, period: Period) {
+/** The people who spent the most on the chosen courses, enrolled or not. */
+function getTopBuyers(courseFilter: SQL, period: Period) {
   const spent = sql<number>`sum(${purchases.amountPaid})`;
 
   // Counted per purchase before joining: joining the coupons themselves would
@@ -266,7 +378,7 @@ function getTopBuyers(instructorId: number, period: Period) {
     .innerJoin(courses, eq(purchases.courseId, courses.id))
     .innerJoin(users, eq(purchases.userId, users.id))
     .leftJoin(teamSeats, eq(teamSeats.purchaseId, purchases.id))
-    .where(isSaleWithin(instructorId, period))
+    .where(isSaleWithin(courseFilter, period))
     .groupBy(users.id)
     .having(gt(spent, 0))
     .orderBy(desc(spent), desc(max(purchases.createdAt)))
@@ -276,6 +388,7 @@ function getTopBuyers(instructorId: number, period: Period) {
 
 function getCourseRows(
   instructorCourses: ReturnType<typeof getCoursesByInstructor>,
+  completion: Map<number, Completion>,
   period: Period
 ) {
   const courseIds = instructorCourses.map((course) => course.id);
@@ -327,6 +440,7 @@ function getCourseRows(
       revenue: salesByCourse.get(course.id)?.revenue ?? 0,
       buyers: salesByCourse.get(course.id)?.buyers ?? 0,
       students: studentsByCourse.get(course.id) ?? 0,
+      completion: completion.get(course.id) ?? null,
       rating: ratings.get(course.id) ?? { average: null, count: 0 },
     }))
     .sort((a, b) => b.revenue - a.revenue || a.title.localeCompare(b.title));
