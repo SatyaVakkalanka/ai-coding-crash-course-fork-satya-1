@@ -2,9 +2,10 @@ import { Form, Link, useActionData, useNavigation, useSearchParams } from "react
 import { redirect, data } from "react-router";
 import { z } from "zod";
 import type { Route } from "./+types/login";
-import { getUserByEmail } from "~/services/userService";
+import { getUserByEmail, getUserById } from "~/services/userService";
 import { setCurrentUserId, getCurrentUserId } from "~/lib/session";
 import { parseFormData } from "~/lib/validation";
+import { UserRole } from "~/db/schema";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { Card, CardContent } from "~/components/ui/card";
@@ -18,6 +19,11 @@ const loginSchema = z.object({
     .email("Please enter a valid email address."),
 });
 
+function getDestination(redirectTo: string | null, role?: UserRole) {
+  if (redirectTo?.startsWith("/")) return redirectTo;
+  return role === UserRole.Instructor ? "/instructor/analytics" : "/courses";
+}
+
 export function meta() {
   return [
     { title: "Log In — Cadence" },
@@ -28,9 +34,10 @@ export function meta() {
 export async function loader({ request, url }: Route.LoaderArgs) {
   const currentUserId = await getCurrentUserId(request);
   if (currentUserId) {
-    const redirectTo = url.searchParams.get("redirectTo");
-    const destination = redirectTo && redirectTo.startsWith("/") ? redirectTo : "/courses";
-    throw redirect(destination);
+    const user = getUserById(currentUserId);
+    throw redirect(
+      getDestination(url.searchParams.get("redirectTo"), user?.role)
+    );
   }
   return {};
 }
@@ -59,8 +66,10 @@ export async function action({ request, url }: Route.ActionArgs) {
     );
   }
 
-  const redirectTo = url.searchParams.get("redirectTo");
-  const destination = redirectTo && redirectTo.startsWith("/") ? redirectTo : "/courses";
+  const destination = getDestination(
+    url.searchParams.get("redirectTo"),
+    user.role
+  );
 
   const cookie = await setCurrentUserId(request, user.id);
   throw redirect(destination, {

@@ -82,7 +82,7 @@ async function seed() {
       email: "alex.rivera@ralph.dev",
       role: UserRole.Admin,
       avatarUrl: "https://api.dicebear.com/9.x/avataaars/svg?seed=alex",
-      createdAt: daysAgo(120),
+      createdAt: daysAgo(400),
     })
     .returning()
     .all();
@@ -95,7 +95,7 @@ async function seed() {
       role: UserRole.Instructor,
       avatarUrl: "https://api.dicebear.com/9.x/avataaars/svg?seed=sarah",
       bio: "Senior TypeScript engineer with 10 years of experience building large-scale web applications. Previously at Stripe and Vercel. Passionate about type safety and developer tooling.",
-      createdAt: daysAgo(100),
+      createdAt: daysAgo(380),
     })
     .returning()
     .all();
@@ -108,7 +108,7 @@ async function seed() {
       role: UserRole.Instructor,
       avatarUrl: "https://api.dicebear.com/9.x/avataaars/svg?seed=marcus",
       bio: "Full-stack developer and API architect specializing in Node.js and cloud infrastructure. Has built and scaled APIs serving millions of requests daily. Conference speaker and open-source contributor.",
-      createdAt: daysAgo(95),
+      createdAt: daysAgo(370),
     })
     .returning()
     .all();
@@ -233,7 +233,7 @@ By the end of this course, you'll understand why TypeScript has become the defau
       status: CourseStatus.Published,
       coverImageUrl: "/images/course-typescript.svg",
       price: 4999,
-      createdAt: daysAgo(90),
+      createdAt: daysAgo(360),
       updatedAt: daysAgo(10),
     })
     .returning()
@@ -614,7 +614,7 @@ Practice by converting an existing JavaScript project to TypeScript. Start with 
         courseId: course1.id,
         title: modData.title,
         position: mi + 1,
-        createdAt: daysAgo(90 - mi),
+        createdAt: daysAgo(360 - mi),
       })
       .returning()
       .all();
@@ -633,7 +633,7 @@ Practice by converting an existing JavaScript project to TypeScript. Start with 
             null,
           position: li + 1,
           durationMinutes: lessonData.duration,
-          createdAt: daysAgo(90 - mi),
+          createdAt: daysAgo(360 - mi),
         })
         .returning()
         .all();
@@ -694,7 +694,7 @@ Every lesson is focused and practical. No 45-minute lectures where 40 minutes ar
       status: CourseStatus.Published,
       coverImageUrl: "/images/course-nodejs.svg",
       price: 5999,
-      createdAt: daysAgo(75),
+      createdAt: daysAgo(340),
       updatedAt: daysAgo(5),
     })
     .returning()
@@ -1115,7 +1115,7 @@ You've completed the Building REST APIs course. You now have the skills to build
         courseId: course2.id,
         title: modData.title,
         position: mi + 1,
-        createdAt: daysAgo(75 - mi),
+        createdAt: daysAgo(340 - mi),
       })
       .returning()
       .all();
@@ -1134,7 +1134,7 @@ You've completed the Building REST APIs course. You now have the skills to build
             null,
           position: li + 1,
           durationMinutes: lessonData.duration,
-          createdAt: daysAgo(75 - mi),
+          createdAt: daysAgo(340 - mi),
         })
         .returning()
         .all();
@@ -1913,18 +1913,268 @@ You've completed the Building REST APIs course. You now have the skills to build
     `Created 1 team with Bossy McBossface as admin, 1 team purchase, and ${seededCoupons.length} coupons (2 redeemed, 3 available).`
   );
 
+  // ─── Wider Student Body ───
+  // Gives the instructor analytics pages something realistic to show: sales
+  // spread over most of a year, and students who finished, are still active,
+  // never started, or stopped part-way — with a cluster giving up at the same
+  // lesson in each course.
+  //
+  // enrollments.completedAt stays null even for finishers, because the app
+  // itself never sets it.
+
+  type Journey = {
+    course: "ts" | "node";
+    enrolledDaysAgo: number;
+    lessonsDone: number;
+    lastActiveDaysAgo: number;
+    /** Amount paid in cents, or "team" if they redeemed a team seat. */
+    paid: number | "team";
+  };
+
+  const curricula = {
+    ts: {
+      course: course1,
+      lessonIds: course1LessonIds,
+      quizzes: [
+        { quiz: quiz1, optionIds: quiz1OptionIds, lessonIndex: 2 },
+        { quiz: quiz2, optionIds: quiz2OptionIds, lessonIndex: 7 },
+      ],
+    },
+    node: {
+      course: course2,
+      lessonIds: course2LessonIds,
+      quizzes: [{ quiz: quiz3, optionIds: quiz3OptionIds, lessonIndex: 2 }],
+    },
+  };
+
+  function journey(
+    course: Journey["course"],
+    enrolledDaysAgo: number,
+    lessonsDone: number,
+    lastActiveDaysAgo: number,
+    paid: Journey["paid"]
+  ): Journey {
+    return { course, enrolledDaysAgo, lessonsDone, lastActiveDaysAgo, paid };
+  }
+
+  const TS_ALL = course1LessonIds.length;
+  const NODE_ALL = course2LessonIds.length;
+
+  const widerStudents: { name: string; country: string; journeys: Journey[] }[] =
+    [
+      // Finished
+      { name: "Noah Fischer", country: "DE", journeys: [journey("ts", 320, TS_ALL, 270, 4999), journey("node", 265, NODE_ALL, 200, 5999)] },
+      { name: "Ava Rossi", country: "IT", journeys: [journey("ts", 290, TS_ALL, 235, 4999)] },
+      { name: "Ethan Clarke", country: "GB", journeys: [journey("ts", 210, TS_ALL, 160, "team")] },
+      { name: "Mia Tanaka", country: "JP", journeys: [journey("node", 180, NODE_ALL, 95, "team")] },
+      { name: "Lucas Silva", country: "BR", journeys: [journey("ts", 120, TS_ALL, 40, 2500)] },
+      // Still active
+      { name: "Isla Murphy", country: "IE", journeys: [journey("ts", 60, 14, 3, 4999)] },
+      { name: "Arjun Mehta", country: "IN", journeys: [journey("node", 48, 11, 6, 3000)] },
+      { name: "Chloe Dubois", country: "FR", journeys: [journey("ts", 28, 6, 1, 4999), journey("node", 12, 2, 2, 5999)] },
+      { name: "Daniel Kim", country: "KR", journeys: [journey("ts", 9, 0, 9, 4999)] },
+      { name: "Zoe Bennett", country: "US", journeys: [journey("node", 5, 3, 1, 5999)] },
+      // Never started
+      { name: "Henry Walsh", country: "US", journeys: [journey("ts", 250, 0, 250, 4999)] },
+      { name: "Grace Obi", country: "NG", journeys: [journey("node", 140, 0, 140, 3000)] },
+      { name: "Oscar Lindgren", country: "SE", journeys: [journey("ts", 205, 0, 205, "team")] },
+      // Gave up around the generics lessons in course 1
+      { name: "Ruby Foster", country: "US", journeys: [journey("ts", 300, 7, 280, 4999)] },
+      { name: "Leo Marin", country: "ES", journeys: [journey("ts", 230, 7, 205, 4999)] },
+      { name: "Hannah Weiss", country: "DE", journeys: [journey("ts", 170, 7, 150, 4999)] },
+      { name: "Samir Haddad", country: "FR", journeys: [journey("ts", 200, 7, 180, "team")] },
+      { name: "Freya Olsen", country: "NO", journeys: [journey("ts", 95, 8, 70, 4999)] },
+      // Gave up elsewhere in course 1
+      { name: "Jack Turner", country: "GB", journeys: [journey("ts", 260, 2, 255, 4999)] },
+      { name: "Nina Petrova", country: "BG", journeys: [journey("ts", 110, 15, 60, 4999)] },
+      // Gave up in course 2, mostly around lesson 6
+      { name: "Owen Hughes", country: "GB", journeys: [journey("node", 240, 5, 220, 5999)] },
+      { name: "Layla Hassan", country: "EG", journeys: [journey("node", 175, 5, 150, "team")] },
+      { name: "Theo Laurent", country: "FR", journeys: [journey("node", 130, 5, 115, 5999)] },
+      { name: "Maya Cohen", country: "IL", journeys: [journey("node", 85, 12, 45, 5999)] },
+      { name: "Finn Becker", country: "DE", journeys: [journey("node", 172, 1, 170, "team")] },
+    ];
+
+  const emailFor = (name: string) =>
+    `${name.toLowerCase().replace(/[^a-z]+/g, ".")}@student.dev`;
+
+  function createStudent(name: string, joinedDaysAgo: number) {
+    const [student] = db
+      .insert(schema.users)
+      .values({
+        name,
+        email: emailFor(name),
+        role: UserRole.Student,
+        avatarUrl: `https://api.dicebear.com/9.x/avataaars/svg?seed=${slugify(name)}`,
+        createdAt: daysAgo(joinedDaysAgo),
+      })
+      .returning()
+      .all();
+    return student;
+  }
+
+  const teamSeatHolders: Record<
+    Journey["course"],
+    { userId: number; redeemedDaysAgo: number }[]
+  > = { ts: [], node: [] };
+
+  widerStudents.forEach(({ name, country, journeys }, studentIndex) => {
+    const student = createStudent(
+      name,
+      Math.max(...journeys.map((j) => j.enrolledDaysAgo))
+    );
+
+    for (const j of journeys) {
+      const { course, lessonIds, quizzes } = curricula[j.course];
+
+      db.insert(schema.enrollments)
+        .values({
+          userId: student.id,
+          courseId: course.id,
+          enrolledAt: daysAgo(j.enrolledDaysAgo),
+        })
+        .run();
+
+      if (j.paid === "team") {
+        teamSeatHolders[j.course].push({
+          userId: student.id,
+          redeemedDaysAgo: j.enrolledDaysAgo,
+        });
+      } else {
+        db.insert(schema.purchases)
+          .values({
+            userId: student.id,
+            courseId: course.id,
+            amountPaid: j.paid,
+            country,
+            createdAt: daysAgo(j.enrolledDaysAgo),
+          })
+          .run();
+      }
+
+      // Spread completions evenly between enrolling and last being active.
+      const completedDaysAgo = (lessonIndex: number) =>
+        Math.round(
+          j.enrolledDaysAgo -
+            ((j.enrolledDaysAgo - j.lastActiveDaysAgo) * (lessonIndex + 1)) /
+              j.lessonsDone
+        );
+
+      for (let i = 0; i < j.lessonsDone; i++) {
+        markComplete(student.id, lessonIds[i], completedDaysAgo(i));
+      }
+      if (j.lessonsDone > 0 && j.lessonsDone < lessonIds.length) {
+        markInProgress(student.id, lessonIds[j.lessonsDone]);
+      }
+
+      for (const { quiz, optionIds, lessonIndex } of quizzes) {
+        if (j.lessonsDone <= lessonIndex) continue;
+        const attemptedDaysAgo = completedDaysAgo(lessonIndex);
+        const everyQuestion = [
+          ...new Set(optionIds.map((o) => o.questionId)),
+        ].map((_, i) => i);
+
+        // Every third student fails first; every sixth never passes.
+        if (studentIndex % 3 === 0) {
+          recordQuizAttempt(student.id, quiz.id, optionIds, [0], attemptedDaysAgo);
+        }
+        if (studentIndex % 6 !== 0) {
+          recordQuizAttempt(
+            student.id,
+            quiz.id,
+            optionIds,
+            everyQuestion,
+            attemptedDaysAgo
+          );
+        }
+      }
+    }
+  });
+
+  // Bought course 1, then unenrolled: the sale stays but the enrolment is gone.
+  const unenrolledBuyer = createStudent("Carla Mendes", 190);
+  db.insert(schema.purchases)
+    .values({
+      userId: unenrolledBuyer.id,
+      courseId: course1.id,
+      amountPaid: 4999,
+      country: "PT",
+      createdAt: daysAgo(190),
+    })
+    .run();
+
+  // Team buyers who aren't students themselves, with some seats unredeemed.
+  const widerTeams = [
+    { buyer: "Priya Nair", course: "ts", price: 4999, seats: 10, boughtDaysAgo: 215 },
+    { buyer: "Dana Brooks", course: "node", price: 5999, seats: 8, boughtDaysAgo: 185 },
+  ] as const;
+
+  for (const { buyer, course, price, seats, boughtDaysAgo } of widerTeams) {
+    const teamBuyer = createStudent(buyer, boughtDaysAgo);
+    const courseId = curricula[course].course.id;
+    const createdAt = daysAgo(boughtDaysAgo);
+
+    const [team] = db
+      .insert(schema.teams)
+      .values({ createdAt })
+      .returning()
+      .all();
+    db.insert(schema.teamMembers)
+      .values({
+        teamId: team.id,
+        userId: teamBuyer.id,
+        role: TeamMemberRole.Admin,
+        createdAt,
+      })
+      .run();
+    const [bulkPurchase] = db
+      .insert(schema.purchases)
+      .values({
+        userId: teamBuyer.id,
+        courseId,
+        amountPaid: price * seats,
+        country: "US",
+        createdAt,
+      })
+      .returning()
+      .all();
+
+    for (let seat = 0; seat < seats; seat++) {
+      const holder = teamSeatHolders[course][seat];
+      db.insert(schema.coupons)
+        .values({
+          teamId: team.id,
+          courseId,
+          code: `TEAM-${course.toUpperCase()}-SEAT${String(seat + 1).padStart(2, "0")}`,
+          purchaseId: bulkPurchase.id,
+          redeemedByUserId: holder?.userId ?? null,
+          redeemedAt: holder ? daysAgo(holder.redeemedDaysAgo) : null,
+          createdAt,
+        })
+        .run();
+    }
+  }
+
+  console.log(
+    `Created ${widerStudents.length} more students with varied progress, 1 unenrolled buyer, and ${widerTeams.length} more team purchases.`
+  );
+
+  const countRows = (table: string) =>
+    (sqlite.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number })
+      .n;
+
   console.log("\n✓ Seed complete!");
-  console.log("  Users: 9 (1 admin, 2 instructors, 6 students)");
+  console.log(`  Users: ${countRows("users")} (1 admin, 2 instructors, the rest students)`);
   console.log("  Categories: 5");
   console.log(
     `  Courses: 2 (${course1LessonIds.length} + ${course2LessonIds.length} lessons)`
   );
   console.log("  Quizzes: 3");
-  console.log("  Enrollments: 7");
+  console.log(`  Enrollments: ${countRows("enrollments")}`);
   console.log("  Course ratings: 6");
   console.log("  Lesson comments: 15 (4 questions awaiting an answer)");
-  console.log("  Purchases: 6 (5 individual + 1 team)");
-  console.log("  Teams: 1 (with 5 coupons)");
+  console.log(`  Purchases: ${countRows("purchases")} (3 of them team purchases)`);
+  console.log(`  Teams: ${countRows("teams")} (with ${countRows("coupons")} coupons)`);
 }
 
 seed().catch(console.error);
