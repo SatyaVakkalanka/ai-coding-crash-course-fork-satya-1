@@ -138,6 +138,26 @@ function formatCount(count: number) {
   return count.toLocaleString("en-US");
 }
 
+function NumberCell({
+  value,
+  format,
+  empty,
+}: {
+  value: number;
+  format: (value: number) => string;
+  empty: string;
+}) {
+  return (
+    <td className="px-4 py-3 text-right tabular-nums">
+      {value === 0 ? (
+        <span className="text-muted-foreground">{empty}</span>
+      ) : (
+        format(value)
+      )}
+    </td>
+  );
+}
+
 export default function InstructorAnalytics({
   loaderData,
 }: Route.ComponentProps) {
@@ -296,33 +316,21 @@ export default function InstructorAnalytics({
                             </span>
                           )}
                         </th>
-                        <td className="px-4 py-3 text-right tabular-nums">
-                          {course.revenue === 0 ? (
-                            <span className="text-muted-foreground">
-                              No revenue
-                            </span>
-                          ) : (
-                            formatRevenue(course.revenue)
-                          )}
-                        </td>
-                        <td className="px-4 py-3 text-right tabular-nums">
-                          {course.buyers === 0 ? (
-                            <span className="text-muted-foreground">
-                              No buyers
-                            </span>
-                          ) : (
-                            formatCount(course.buyers)
-                          )}
-                        </td>
-                        <td className="px-4 py-3 text-right tabular-nums">
-                          {course.students === 0 ? (
-                            <span className="text-muted-foreground">
-                              No students
-                            </span>
-                          ) : (
-                            formatCount(course.students)
-                          )}
-                        </td>
+                        <NumberCell
+                          value={course.revenue}
+                          format={formatRevenue}
+                          empty="No revenue"
+                        />
+                        <NumberCell
+                          value={course.buyers}
+                          format={formatCount}
+                          empty="No buyers"
+                        />
+                        <NumberCell
+                          value={course.students}
+                          format={formatCount}
+                          empty="No students"
+                        />
                         <td className="px-4 py-3">
                           <StarRating
                             average={course.rating.average}

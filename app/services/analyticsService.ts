@@ -225,12 +225,13 @@ function getCourseRows(
   // The period is applied inside the aggregates rather than in `where`, so a
   // course with only older sales or students still has an entry and stays listed.
 
+  const soldInPeriod = isWithin(purchases.createdAt, period);
   const salesByCourse = new Map(
     db
       .select({
         courseId: purchases.courseId,
-        revenue: sql<number>`sum(case when ${isWithin(purchases.createdAt, period)} then ${purchases.amountPaid} else 0 end)`,
-        buyers: sql<number>`count(distinct case when ${isWithin(purchases.createdAt, period)} then ${purchases.userId} end)`,
+        revenue: sql<number>`sum(case when ${soldInPeriod} then ${purchases.amountPaid} else 0 end)`,
+        buyers: sql<number>`count(distinct case when ${soldInPeriod} then ${purchases.userId} end)`,
       })
       .from(purchases)
       .where(inArray(purchases.courseId, courseIds))
