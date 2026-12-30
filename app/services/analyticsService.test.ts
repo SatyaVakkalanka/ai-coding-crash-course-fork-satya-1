@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { createTestDb, seedBaseData } from "~/test/setup";
 import * as schema from "~/db/schema";
+import type { AnalyticsRange } from "~/lib/analytics-range";
 
 let testDb: ReturnType<typeof createTestDb>;
 let base: ReturnType<typeof seedBaseData>;
@@ -344,6 +345,19 @@ describe("getInstructorOverview date ranges", () => {
     });
   });
 
+  it("compares 12 months with the 12 months before", () => {
+    // The range starts on 31 December 2025, so the previous one is
+    // 31 December 2024 to 30 December 2025.
+    purchase(base.user.id, base.course.id, 9999, "2024-12-30T23:59:59.999Z");
+    purchase(base.user.id, base.course.id, 1000, "2024-12-31T00:00:00.000Z");
+    purchase(base.user.id, base.course.id, 1000, "2025-12-30T23:59:59.999Z");
+    purchase(base.user.id, base.course.id, 3000, "2025-12-31T00:00:00.000Z");
+
+    expect(
+      getInstructorOverview(base.instructor.id, "12m", now).changes.revenue
+    ).toEqual({ previous: 2000, percent: 50 });
+  });
+
   it("hides the change only for the figures whose previous value was zero", () => {
     purchase(base.user.id, base.course.id, 0, "2026-11-10T00:00:00.000Z");
     purchase(base.user.id, base.course.id, 5000, "2026-12-10T00:00:00.000Z");
@@ -372,7 +386,7 @@ describe("getInstructorOverview revenue chart", () => {
   // A Wednesday.
   const now = new Date("2026-12-30T15:00:00.000Z");
 
-  function getChart(range: "30d" | "90d" | "12m" | "all") {
+  function getChart(range: AnalyticsRange) {
     return getInstructorOverview(base.instructor.id, range, now).revenueChart;
   }
 

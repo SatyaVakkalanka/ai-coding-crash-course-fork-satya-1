@@ -85,6 +85,14 @@ export function getInstructorOverview(
   };
 }
 
+/** Shared so the revenue total and the chart always count the same sales. */
+function isSaleWithin(instructorId: number, period: Period) {
+  return and(
+    eq(courses.instructorId, instructorId),
+    isWithin(purchases.createdAt, period)
+  );
+}
+
 /** Null when there is nothing meaningful to compare with. */
 function getChange(current: number, previous: number | undefined) {
   if (!previous) return null;
@@ -102,12 +110,7 @@ function getTotals(instructorId: number, period: Period) {
     })
     .from(purchases)
     .innerJoin(courses, eq(purchases.courseId, courses.id))
-    .where(
-      and(
-        eq(courses.instructorId, instructorId),
-        isWithin(purchases.createdAt, period)
-      )
-    )
+    .where(isSaleWithin(instructorId, period))
     .get();
 
   const enrolled = db
@@ -151,19 +154,17 @@ function getRevenueChart(
   const unit = CHART_UNITS[range];
 
   // Timestamps are ISO strings in UTC, so the first 10 characters are the day.
-  const day = sql<string>`substr(${purchases.createdAt}, 1, 10)`;
+  const saleDay = sql<string>`substr(${purchases.createdAt}, 1, 10)`;
   const days = db
-    .select({ day, revenue: sql<number>`sum(${purchases.amountPaid})` })
+    .select({
+      day: saleDay,
+      revenue: sql<number>`sum(${purchases.amountPaid})`,
+    })
     .from(purchases)
     .innerJoin(courses, eq(purchases.courseId, courses.id))
-    .where(
-      and(
-        eq(courses.instructorId, instructorId),
-        isWithin(purchases.createdAt, period)
-      )
-    )
-    .groupBy(day)
-    .orderBy(day)
+    .where(isSaleWithin(instructorId, period))
+    .groupBy(saleDay)
+    .orderBy(saleDay)
     .all();
 
   const start =
