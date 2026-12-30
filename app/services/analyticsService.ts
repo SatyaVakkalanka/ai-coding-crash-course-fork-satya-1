@@ -69,7 +69,8 @@ function isWithin(column: Column, { start, end }: Period) {
 }
 
 /**
- * Totals across an instructor's courses for a date range, plus a row per course.
+ * Totals across an instructor's courses for a date range, plus the top buyers
+ * and a row per course.
  *
  * Buyers and students are distinct people, so the totals are not the sum of the
  * course rows: someone in two courses is one student overall.
@@ -104,7 +105,7 @@ export function getInstructorOverview(
   };
 }
 
-/** Shared so the revenue total and the chart always count the same sales. */
+/** Shared so the totals, the chart and the top buyers count the same sales. */
 function isSaleWithin(instructorId: number, period: Period) {
   return and(
     eq(courses.instructorId, instructorId),

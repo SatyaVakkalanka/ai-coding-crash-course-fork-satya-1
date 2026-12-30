@@ -153,11 +153,12 @@ function NumberCell({
 }: {
   value: number;
   format: (value: number) => string;
-  empty: string;
+  /** Shown instead of zero, where zero is possible. */
+  empty?: string;
 }) {
   return (
     <td className="px-4 py-3 text-right tabular-nums">
-      {value === 0 ? (
+      {value === 0 && empty ? (
         <span className="text-muted-foreground">{empty}</span>
       ) : (
         format(value)
@@ -189,6 +190,29 @@ function EmptyState({
   );
 }
 
+/** An empty state for figures that follow the date range. */
+function EmptyRangeState({
+  missing,
+  range,
+  className,
+  children,
+}: {
+  missing: string;
+  range: AnalyticsRange;
+  className?: string;
+  /** What to expect here, for when no longer range could help. */
+  children: React.ReactNode;
+}) {
+  return (
+    <EmptyState
+      title={`${missing} ${range === "all" ? "yet" : "in this period"}`}
+      className={className}
+    >
+      {range === "all" ? children : "Try a longer date range."}
+    </EmptyState>
+  );
+}
+
 function TopBuyers({
   buyers,
   range,
@@ -205,14 +229,13 @@ function TopBuyers({
         {buyers.length > 0 && " Email them to offer further support."}
       </p>
       {buyers.length === 0 ? (
-        <EmptyState
-          title={`No paid purchases ${range === "all" ? "yet" : "in this period"}`}
+        <EmptyRangeState
+          missing="No paid purchases"
+          range={range}
           className="rounded-xl border"
         >
-          {range === "all"
-            ? "Your biggest buyers will appear here once someone pays for a course."
-            : "Try a longer date range."}
-        </EmptyState>
+          Your biggest buyers will appear here once someone pays for a course.
+        </EmptyRangeState>
       ) : (
         <Card className="py-0">
           <CardContent className="overflow-x-auto px-0">
@@ -248,15 +271,9 @@ function TopBuyers({
                         {buyer.email}
                       </a>
                     </td>
-                    <td className="px-4 py-3 text-right tabular-nums">
-                      {formatRevenue(buyer.spent)}
-                    </td>
-                    <td className="px-4 py-3 text-right tabular-nums">
-                      {formatCount(buyer.purchases)}
-                    </td>
-                    <td className="px-4 py-3 text-right tabular-nums">
-                      {formatCount(buyer.seats)}
-                    </td>
+                    <NumberCell value={buyer.spent} format={formatRevenue} />
+                    <NumberCell value={buyer.purchases} format={formatCount} />
+                    <NumberCell value={buyer.seats} format={formatCount} />
                   </tr>
                 ))}
               </tbody>
@@ -349,13 +366,12 @@ export default function InstructorAnalytics({
             <CardContent>
               <h2 className="text-xl font-semibold">Revenue over time</h2>
               {revenue === 0 ? (
-                <EmptyState
-                  title={`${buyers === 0 ? "No sales" : "No revenue"} ${range === "all" ? "yet" : "in this period"}`}
+                <EmptyRangeState
+                  missing={buyers === 0 ? "No sales" : "No revenue"}
+                  range={range}
                 >
-                  {range === "all"
-                    ? "Revenue will appear here once someone pays for a course."
-                    : "Try a longer date range."}
-                </EmptyState>
+                  Revenue will appear here once someone pays for a course.
+                </EmptyRangeState>
               ) : (
                 <RevenueChart {...revenueChart} />
               )}
