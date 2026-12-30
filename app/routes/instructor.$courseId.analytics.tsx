@@ -3,10 +3,8 @@ import { ArrowLeft, Star } from "lucide-react";
 import type { Route } from "./+types/instructor.$courseId.analytics";
 import { getCourseAnalytics } from "~/services/analyticsService";
 import { getCourseById } from "~/services/courseService";
-import { getUserById } from "~/services/userService";
-import { getCurrentUserId } from "~/lib/session";
+import { requireInstructor } from "~/lib/access.server";
 import { analyticsRangeSchema } from "~/lib/analytics-range";
-import { UserRole } from "~/db/schema";
 import {
   AnalyticsError,
   EmptyRangeState,
@@ -26,21 +24,7 @@ export function meta({ loaderData }: Route.MetaArgs) {
 }
 
 export async function loader({ params, request, url }: Route.LoaderArgs) {
-  const currentUserId = await getCurrentUserId(request);
-
-  if (!currentUserId) {
-    throw data("Select a user from the DevUI panel to view your analytics.", {
-      status: 401,
-    });
-  }
-
-  const user = getUserById(currentUserId);
-
-  if (!user || user.role !== UserRole.Instructor) {
-    throw data("Only instructors can access this page.", {
-      status: 403,
-    });
-  }
+  const currentUserId = await requireInstructor(request);
 
   const courseId = parseInt(params.courseId, 10);
   if (isNaN(courseId)) {
@@ -95,8 +79,11 @@ function getMissing(buyers: number, students: number) {
 export default function InstructorCourseAnalytics({
   loaderData,
 }: Route.ComponentProps) {
-  const { range, course, buyers, students, rating } = loaderData;
+  const { range, course, buyers, students, rating, allTime } = loaderData;
   const missing = getMissing(buyers, students);
+  const longerRangeHelps =
+    (buyers === 0 && allTime.buyers > 0) ||
+    (students === 0 && allTime.students > 0);
   const overviewUrl = `/instructor/analytics?range=${range}`;
 
   return (
@@ -146,7 +133,7 @@ export default function InstructorCourseAnalytics({
       {missing && (
         <EmptyRangeState
           missing={missing}
-          range={range}
+          range={longerRangeHelps ? range : "all"}
           className="mt-8 rounded-xl border"
         >
           This page will fill in as people buy and join the course.

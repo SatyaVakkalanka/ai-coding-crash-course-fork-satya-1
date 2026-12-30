@@ -112,15 +112,20 @@ export function getInstructorOverview(
 
 /**
  * The headline figures for one course. Revenue, buyers and students follow the
- * date range; completion and rating are always all time.
+ * date range; completion and rating are always all time. `allTime` tells a
+ * course with nobody in the range from one that has never had anyone.
  */
 export function getCourseAnalytics(
   courseId: number,
   range: AnalyticsRange,
   now: Date = new Date()
 ) {
+  const thisCourse = eq(courses.id, courseId);
+  const { buyers, students } = getTotals(thisCourse, getPeriod("all", now));
+
   return {
-    ...getTotalsWithChanges(eq(courses.id, courseId), getPeriod(range, now)),
+    ...getTotalsWithChanges(thisCourse, getPeriod(range, now)),
+    allTime: { buyers, students },
     completion: getCompletionByCourse([courseId]).get(courseId) ?? null,
     rating: getCourseRatingSummary(courseId),
   };

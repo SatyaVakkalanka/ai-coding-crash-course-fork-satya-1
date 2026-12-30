@@ -729,10 +729,15 @@ describe("getInstructorOverview completion", () => {
     progress(undated.id, lessons);
 
     expect(getCompletion()).toEqual({ percent: 50, completed: 1, enrolled: 2 });
+  });
 
-    // A new lesson makes earlier finishers incomplete again.
+  it("makes earlier finishers incomplete again when a lesson is added", () => {
+    const lessons = addLessons(base.course.id, 1);
+    enroll(base.user.id, base.course.id);
+    progress(base.user.id, lessons);
     addLessons(base.course.id, 1, 2);
-    expect(getCompletion()).toEqual({ percent: 0, completed: 0, enrolled: 2 });
+
+    expect(getCompletion()).toEqual({ percent: 0, completed: 0, enrolled: 1 });
   });
 
   it("has no rate for courses without lessons or students, and leaves them out overall", () => {
@@ -809,6 +814,7 @@ describe("getCourseAnalytics", () => {
       changes: { revenue: null, buyers: null, students: null },
       completion: { percent: 100, completed: 1, enrolled: 1 },
       rating: { average: 4, count: 1 },
+      allTime: { buyers: 2, students: 1 },
     });
   });
 
@@ -837,6 +843,7 @@ describe("getCourseAnalytics", () => {
       },
       completion: { percent: 50, completed: 1, enrolled: 2 },
       rating: { average: 5, count: 1 },
+      allTime: { buyers: 2, students: 2 },
     });
   });
 
@@ -850,6 +857,7 @@ describe("getCourseAnalytics", () => {
       changes: { revenue: null, buyers: null, students: null },
       completion: null,
       rating: { average: null, count: 0 },
+      allTime: { buyers: 0, students: 0 },
     });
   });
 });

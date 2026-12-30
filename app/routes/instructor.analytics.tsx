@@ -1,16 +1,15 @@
-import { Link, data } from "react-router";
+import { Link } from "react-router";
 import { GraduationCap, Plus } from "lucide-react";
 import type { Route } from "./+types/instructor.analytics";
 import { getInstructorOverview } from "~/services/analyticsService";
-import { getUserById } from "~/services/userService";
-import { getCurrentUserId } from "~/lib/session";
+import { requireInstructor } from "~/lib/access.server";
 import {
   ANALYTICS_RANGE_TEXT,
   analyticsRangeSchema,
   type AnalyticsRange,
 } from "~/lib/analytics-range";
 import { formatRevenue } from "~/lib/utils";
-import { CourseStatus, UserRole } from "~/db/schema";
+import { CourseStatus } from "~/db/schema";
 import {
   AnalyticsError,
   CompletionRate,
@@ -34,21 +33,7 @@ export function meta() {
 }
 
 export async function loader({ request, url }: Route.LoaderArgs) {
-  const currentUserId = await getCurrentUserId(request);
-
-  if (!currentUserId) {
-    throw data("Select a user from the DevUI panel to view your analytics.", {
-      status: 401,
-    });
-  }
-
-  const user = getUserById(currentUserId);
-
-  if (!user || user.role !== UserRole.Instructor) {
-    throw data("Only instructors can access this page.", {
-      status: 403,
-    });
-  }
+  const currentUserId = await requireInstructor(request);
 
   const range = analyticsRangeSchema.parse(url.searchParams.get("range"));
 

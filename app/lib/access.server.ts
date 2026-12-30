@@ -150,6 +150,20 @@ export async function requireStaff(
 }
 
 /**
+ * Throws 401 when signed out, 403 unless the user is an instructor. Admins are
+ * refused too: analytics are private to the instructor. Returns their user id.
+ */
+export async function requireInstructor(request: Request): Promise<number> {
+  const userId = await requireUserId(request);
+
+  if (getUserById(userId)?.role !== UserRole.Instructor) {
+    throw data("Only instructors can access this page.", { status: 403 });
+  }
+
+  return userId;
+}
+
+/**
  * Throws unless the user is an instructor or an admin, without tying them to a
  * particular course — for pages that span all of someone's courses.
  */
