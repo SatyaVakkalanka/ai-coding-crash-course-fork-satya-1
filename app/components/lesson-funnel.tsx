@@ -4,6 +4,10 @@ import { cn } from "~/lib/utils";
 import { NumberCell, NumberHeader, formatCount } from "~/components/analytics";
 import { Card, CardContent } from "~/components/ui/card";
 
+const REACHED_COLOR = "bg-chart-2";
+// The dark theme's chart-1 is too dim against the card.
+const DROPPED_OFF_COLOR = "bg-chart-1 dark:bg-chart-5";
+
 /**
  * The share of all students who reached a lesson, with those who dropped off
  * there at the end. Decorative: the same numbers are in the table's cells.
@@ -23,11 +27,11 @@ function FunnelBar({
       className="mt-2 flex h-2 gap-px overflow-hidden rounded-sm bg-muted"
     >
       <div
-        className="bg-chart-2"
+        className={REACHED_COLOR}
         style={{ width: `${((reached - droppedOff) / students) * 100}%` }}
       />
       <div
-        className="bg-chart-1 dark:bg-chart-5"
+        className={DROPPED_OFF_COLOR}
         style={{ width: `${(droppedOff / students) * 100}%` }}
       />
     </div>
@@ -66,10 +70,10 @@ export function LessonFunnel({
           aria-hidden="true"
           className="flex flex-wrap gap-x-6 gap-y-2 px-4 pt-4 text-xs text-muted-foreground"
         >
-          <LegendItem className="bg-chart-2">
+          <LegendItem className={REACHED_COLOR}>
             Reached the lesson and didn't drop off there
           </LegendItem>
-          <LegendItem className="bg-chart-1 dark:bg-chart-5">
+          <LegendItem className={DROPPED_OFF_COLOR}>
             Dropped off there
           </LegendItem>
         </div>

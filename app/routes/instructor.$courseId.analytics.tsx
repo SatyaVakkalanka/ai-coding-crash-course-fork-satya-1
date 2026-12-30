@@ -212,8 +212,8 @@ export default function InstructorCourseAnalytics({
         <h2 className="text-xl font-semibold">Where students stop</h2>
         <p className="mb-4 mt-1 text-sm text-muted-foreground">
           All time. A student has dropped off if they haven't finished the
-          course and have done nothing in it for 30 days. They count once, at
-          the furthest lesson they reached.
+          course and have done nothing in it in the last 30 days. They count
+          once, at the furthest lesson they reached.
         </p>
         {funnel.modules.length === 0 ? (
           <EmptyState title="No lessons yet" className="rounded-xl border">

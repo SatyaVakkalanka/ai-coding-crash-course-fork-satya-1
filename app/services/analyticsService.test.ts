@@ -1077,7 +1077,7 @@ describe("getCourseAnalytics funnel", () => {
     }
   }
 
-  it("names the lesson with the most dropped-off students, on the overview too", () => {
+  it("names the lesson with the most dropped-off students", () => {
     const lessons = addLessons(base.course.id, 3);
     stopAt(lessons[0], "Amy");
     stopAt(lessons[1], "Ben", "Cat");
@@ -1085,16 +1085,24 @@ describe("getCourseAnalytics funnel", () => {
     for (const name of ["Dan", "Eve", "Fay"]) {
       enroll(createUser(name).id, base.course.id, longAgo);
     }
-    const second = createCourse("Second Course");
-    addLessons(second.id, 1);
 
-    const expected = { id: lessons[1].id, title: "Lesson 1.2", droppedOff: 2 };
-    expect(getFunnel().biggestDropOff).toEqual(expected);
+    expect(getFunnel().biggestDropOff).toEqual({
+      id: lessons[1].id,
+      title: "Lesson 1.2",
+      droppedOff: 2,
+    });
+  });
+
+  it("names each course's biggest drop-off on the overview", () => {
+    const [lesson] = addLessons(base.course.id, 2);
+    stopAt(lesson, "Amy");
+    addLessons(createCourse("Second Course").id, 1);
+
     expect(
       getInstructorOverview(base.instructor.id, "30d", now).courses
     ).toMatchObject([
       { title: "Second Course", biggestDropOff: null },
-      { title: "Test Course", biggestDropOff: expected },
+      { title: "Test Course", biggestDropOff: { title: "Lesson 1.1" } },
     ]);
   });
 

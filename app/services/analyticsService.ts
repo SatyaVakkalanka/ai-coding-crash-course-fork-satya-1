@@ -90,7 +90,8 @@ function isWithin(column: Column, { start, end }: Period) {
  *
  * Drafts nobody has ever joined or bought are left out of `courses`, whatever
  * the range; `hasCourses` still counts them, so callers can tell "no courses"
- * from "nothing to report". Completion and ratings are always all time.
+ * from "nothing to report". Completion, biggest drop-off and ratings are always
+ * all time.
  */
 export function getInstructorOverview(
   instructorId: number,
@@ -128,9 +129,13 @@ export function getCourseAnalytics(
 ) {
   const thisCourse = eq(courses.id, courseId);
   const { buyers, students } = getTotals(thisCourse, getPeriod("all", now));
-  const { completion, lessons, ...funnel } = getCourseProgress(
+  const {
+    completion,
+    lessons: courseLessons,
+    ...funnel
+  } = getCourseProgress(
     courseId,
-    getStandings([courseId], now),
+    getStudentsByFurthestLesson([courseId], now),
     getLessonsInOrder([courseId])
   );
 
@@ -139,7 +144,7 @@ export function getCourseAnalytics(
     allTime: { buyers, students },
     completion,
     rating: getCourseRatingSummary(courseId),
-    funnel: { ...funnel, modules: groupByModule(lessons) },
+    funnel: { ...funnel, modules: groupByModule(courseLessons) },
     quizzes: getQuizPassRates(courseId),
   };
 }
@@ -233,7 +238,8 @@ function poolCompletion(courseProgress: { completion: Completion | null }[]) {
 const LESSON_ORDER = sql`${modules.position}, ${modules.id}, ${lessons.position}, ${lessons.id}`;
 
 /**
- * Everyone who did something dated in each course in the last 30 days: joined,
+ * Everyone who did something dated in each course in the last 30 days, meaning
+ * whole UTC days ending with today, as in the "Last 30 days" range: joined,
  * completed a lesson, attempted a quiz or watched a video. Opening a lesson is
  * not dated, so it doesn't count.
  */
@@ -276,7 +282,7 @@ function getActiveStudents(courseIds: number[], now: Date) {
  * Completed means every lesson currently in the course is done. The enrolment's
  * own `completedAt` is not used: no route ever sets it.
  */
-function getStandings(courseIds: number[], now: Date) {
+function getStudentsByFurthestLesson(courseIds: number[], now: Date) {
   const lessonSteps = db
     .select({
       lessonId: lessons.id,
@@ -368,7 +374,7 @@ function getLessonsInOrder(courseIds: number[]) {
  */
 function getCourseProgress(
   courseId: number,
-  allStandings: ReturnType<typeof getStandings>,
+  allStandings: ReturnType<typeof getStudentsByFurthestLesson>,
   allLessons: ReturnType<typeof getLessonsInOrder>
 ) {
   const standings = allStandings.filter((row) => row.courseId === courseId);
@@ -406,7 +412,7 @@ export type CourseFunnel = ReturnType<typeof getCourseAnalytics>["funnel"];
 type CourseProgress = ReturnType<typeof getCourseProgress>;
 
 function getProgressByCourse(courseIds: number[], now: Date) {
-  const standings = getStandings(courseIds, now);
+  const standings = getStudentsByFurthestLesson(courseIds, now);
   const courseLessons = getLessonsInOrder(courseIds);
 
   return new Map(
